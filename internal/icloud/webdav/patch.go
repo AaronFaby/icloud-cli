@@ -3,11 +3,13 @@ package webdav
 import (
 	"context"
 	"encoding/json"
-	"github.com/aaronfaby/icloud-cli/internal/output"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/aaronfaby/icloud-cli/internal/output"
 )
 
 type contentLine struct {
@@ -337,41 +339,45 @@ func patchContent(data, component string, patch map[string]json.RawMessage) (str
 			if z {
 				zone = text("time_zone")
 			}
-			values := []string{text("start"), text("end")}
-			for i, name := range []string{"DTSTART", "DTEND"} {
-				if (i == 0 && a) || (i == 1 && b) {
-					continue
+			resolve := func(present bool, name, input string) (time.Time, bool, error) {
+				if present {
+					t, err := parseEndpoint(input, all, zone)
+					if errors.Is(err, errAmbiguousTime) {
+						return time.Time{}, false, invalidEventTime()
+					}
+					return t, err == nil, err
 				}
 				if len(props[name]) != 1 {
-					return "", output.Validation("patch_time_pair", "existing event time cannot be resolved; provide both start and end", nil)
+					return time.Time{}, false, output.Validation("patch_time_pair", "existing event time cannot be resolved; provide both start and end", nil)
 				}
-				line := props[name][0]
-				if parameter(line.head, "TZID") != zone || strings.EqualFold(parameter(line.head, "VALUE"), "DATE") != all {
-					return "", badPatch()
+				t, err := storedEndpointTime(props[name][0])
+				if errors.Is(err, errAmbiguousTime) {
+					return time.Time{}, false, nil
 				}
-				layout, display := "20060102T150405Z", time.RFC3339
-				if all {
-					layout, display = "20060102", "2006-01-02"
-				} else if zone != "" {
-					layout, display = "20060102T150405", "2006-01-02T15:04:05"
-				}
-				t, e := time.Parse(layout, line.value)
-				if e != nil {
-					return "", badPatch()
-				}
-				values[i] = t.Format(display)
+				return t, err == nil, err
 			}
-			times, e := EventTimes(values[0], values[1], all, zone)
-			if e != nil {
-				return "", e
+			startTime, startKnown, err := resolve(a, "DTSTART", text("start"))
+			if err != nil {
+				return "", err
+			}
+			endTime, endKnown, err := resolve(b, "DTEND", text("end"))
+			if err != nil {
+				return "", err
+			}
+			if startKnown && endKnown && !endTime.After(startTime) {
+				return "", invalidEventTime()
 			}
 			if a {
-				changes["DTSTART"] = times[:1]
+				if !startKnown {
+					return "", invalidEventTime()
+				}
+				changes["DTSTART"] = []string{formatEndpoint("DTSTART", startTime, all)}
 			}
 			if b {
-				changes["DTEND"] = times[1:]
-			}
-			if b {
+				if !endKnown {
+					return "", invalidEventTime()
+				}
+				changes["DTEND"] = []string{formatEndpoint("DTEND", endTime, all)}
 				changes["DURATION"] = nil
 			}
 		}

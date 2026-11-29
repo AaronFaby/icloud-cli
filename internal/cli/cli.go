@@ -3,7 +3,7 @@ package cli
 import (
 	"context"
 	"crypto/rand"
-	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -357,6 +357,9 @@ func (a app) mailMessages(args []string) (any, error) {
 		if help, err := parseFlags(fs, args[1:]); help != nil || err != nil {
 			return help, err
 		}
+		if *limit < 1 || *limit > 1000 {
+			return nil, output.Validation("invalid_limit", "message list limit must be between 1 and 1000", nil)
+		}
 		sinceCriteria, err := parseMailSince(*since, time.Now)
 		if err != nil {
 			return nil, err
@@ -417,7 +420,7 @@ func (a app) mailMessages(args []string) (any, error) {
 		}
 		return map[string]any{"folder": *folder, "query": *query, "ids": ids, "count": len(ids)}, nil
 	case "send":
-		fs := newFlagSet("mail send")
+		fs := newFlagSet("mail messages send")
 		configPath := fs.String("config", "", "config path")
 		inputJSON := fs.String("input-json", "", "JSON request or @path")
 		if help, err := parseFlags(fs, args[1:]); help != nil || err != nil {
@@ -504,7 +507,7 @@ func (a app) mailMessageResponse(args []string) (any, error) {
 		return nil, err
 	}
 	defer client.Close()
-	source, err := client.FetchMessageWithOptions(*folder, *id, mail.FetchOptions{IncludeRaw: true, RawHeaders: true})
+	source, err := client.FetchMessageWithOptions(*folder, *id, mail.FetchOptions{IncludeRaw: true, RawHeaders: true, SkipBodyCopy: true})
 	if err != nil {
 		return nil, err
 	}
@@ -573,9 +576,14 @@ func (a app) singleMailMutation(args []string) (any, error) {
 	if strings.TrimSpace(*id) == "" {
 		return nil, output.Validation("missing_message_id", "message id is required", nil)
 	}
-	if *dryRun && op != "delete" {
-		return mail.MutationResult{ID: *id, OK: true, Warning: "dry_run:" + op}, nil
+	validatedID, err := validateMailMutation(op, *id, *toFolder)
+	if err != nil {
+		return nil, err
 	}
+	if *dryRun {
+		return mail.MutationResult{ID: validatedID, OK: true, Warning: dryRunWarning(op, *permanent)}, nil
+	}
+	*id = validatedID
 	client, err := a.imapClient(*configPath)
 	if err != nil {
 		return nil, err
@@ -629,10 +637,19 @@ func (a app) mailBatch(args []string) (any, error) {
 	if len(req.IDs) == 0 {
 		return nil, output.Validation("missing_message_ids", "batch request must include ids", nil)
 	}
-	if req.DryRun && op != "delete" {
+	ids := make([]string, len(req.IDs))
+	for i, id := range req.IDs {
+		validated, err := validateMailMutation(op, id, req.ToFolder)
+		if err != nil {
+			return nil, err
+		}
+		ids[i] = validated
+	}
+	req.IDs = ids
+	if req.DryRun {
 		results := make([]mail.MutationResult, 0, len(req.IDs))
 		for _, id := range req.IDs {
-			results = append(results, mail.MutationResult{ID: id, OK: true, Warning: "dry_run:" + op})
+			results = append(results, mail.MutationResult{ID: id, OK: true, Warning: dryRunWarning(op, req.Permanent)})
 		}
 		return map[string]any{"folder": req.Folder, "operation": op, "results": results}, nil
 	}
@@ -767,7 +784,7 @@ func (a app) calendarEvents(args []string) (any, error) {
 				return nil, err
 			}
 			etag = existing.ETag
-			input.UID, err = preservedUID(existing.Data, input.UID)
+			input.UID, err = preservedUID(existing.Data, input.UID, "VEVENT")
 			if err != nil {
 				return nil, err
 			}
@@ -906,7 +923,7 @@ func (a app) contactResources(args []string) (any, error) {
 				return nil, err
 			}
 			etag = existing.ETag
-			input.UID, err = preservedUID(existing.Data, input.UID)
+			input.UID, err = preservedUID(existing.Data, input.UID, "VCARD")
 			if err != nil {
 				return nil, err
 			}
@@ -958,6 +975,8 @@ func (a app) webdavClient(configPath string, baseURL string) (*webdav.Client, co
 	return webdav.New(baseURL, cfg), ctx, cancel, nil
 }
 
+const maxJSONInputBytes int64 = 48 << 20
+
 func (a app) decodeInput(input string, v any) error {
 	var b []byte
 	var err error
@@ -965,24 +984,52 @@ func (a app) decodeInput(input string, v any) error {
 	switch {
 	case strings.HasPrefix(input, "@"):
 		source = "file"
-		b, err = os.ReadFile(strings.TrimPrefix(input, "@"))
+		b, err = config.ReadRegularFile(strings.TrimPrefix(input, "@"), maxJSONInputBytes)
 	case strings.TrimSpace(input) != "":
 		source = "argument"
-		b = []byte(input)
+		b, err = config.ReadLimited(strings.NewReader(input), maxJSONInputBytes)
 	default:
-		b, err = io.ReadAll(a.stdin)
+		b, err = config.ReadLimited(a.stdin, maxJSONInputBytes)
 	}
 	if err != nil {
-		return output.Validation("input_read_failed", "failed to read JSON input", err.Error())
+		switch {
+		case errors.Is(err, config.ErrNotRegular):
+			return output.Validation("invalid_input_file", "JSON input must be a regular file", nil)
+		case errors.Is(err, config.ErrTooLarge):
+			return output.Validation("input_too_large", "JSON input exceeds 48 MiB", nil)
+		default:
+			return output.Validation("input_read_failed", "failed to read JSON input", nil)
+		}
 	}
 	if strings.TrimSpace(string(b)) == "" {
 		return output.Validation("missing_input_json", "JSON input is required", nil)
 	}
-	if err := json.Unmarshal(b, v); err != nil {
+	if err := config.DecodeStrict(b, v); err != nil {
 		return output.Validation("invalid_input_json", "failed to parse JSON input", err.Error())
 	}
 	logging.Info("json_input_decoded", "source", source, "bytes", len(b))
 	return nil
+}
+
+func validateMailMutation(op, id, toFolder string) (string, error) {
+	validated, err := mail.ValidateMessageID(id)
+	if err != nil {
+		return "", err
+	}
+	if (op == "move" || op == "copy") && strings.TrimSpace(toFolder) == "" {
+		return "", output.Validation("missing_destination_folder", "destination folder is required", nil)
+	}
+	return validated, nil
+}
+
+func dryRunWarning(op string, permanent bool) string {
+	if op != "delete" {
+		return "dry_run:" + op
+	}
+	if permanent {
+		return "dry_run:permanent_delete"
+	}
+	return "dry_run:move_to_trash"
 }
 
 func classify(args []string) (string, string) {
@@ -1119,24 +1166,10 @@ func resolveCalendarName(ctx context.Context, client *webdav.Client, name string
 }
 
 // Structured updates retain the stored identity; a resource filename is not a UID.
-func preservedUID(data, requested string) (string, error) {
-	data = strings.ReplaceAll(normalizeLines(data), "\r\n ", "")
-	data = strings.ReplaceAll(data, "\r\n\t", "")
-	uid := ""
-	for _, line := range strings.Split(data, "\r\n") {
-		name, value, ok := strings.Cut(line, ":")
-		name, _, _ = strings.Cut(name, ";")
-		if !ok || !strings.EqualFold(name, "UID") {
-			continue
-		}
-		value = strings.NewReplacer(`\n`, "\n", `\N`, "\n", `\,`, ",", `\;`, ";", `\\`, `\`).Replace(value)
-		if uid != "" && uid != value {
-			return "", output.Validation("ambiguous_resource_uid", "resource contains multiple UIDs; provide a raw replacement payload", nil)
-		}
-		uid = value
-	}
-	if strings.TrimSpace(uid) == "" {
-		return "", output.Validation("missing_resource_uid", "existing resource has no UID; provide a raw replacement payload", nil)
+func preservedUID(data, requested, component string) (string, error) {
+	uid, err := webdav.ComponentUID(data, component)
+	if err != nil {
+		return "", err
 	}
 	if requested != "" && requested != uid {
 		return "", output.Validation("resource_uid_mismatch", "structured updates must preserve the existing resource UID", nil)
@@ -1276,7 +1309,8 @@ func logFailure(code int, service, operation string, start time.Time, err error)
 }
 
 func errorCode(err error) string {
-	if exitErr, ok := err.(*output.ExitError); ok {
+	var exitErr *output.ExitError
+	if errors.As(err, &exitErr) {
 		return exitErr.Err.Code
 	}
 	return "unexpected_error"

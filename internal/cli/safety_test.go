@@ -125,11 +125,11 @@ func TestStructuredDatesAndUIDEscaping(t *testing.T) {
 			t.Fatalf("accepted start %q", start)
 		}
 	}
-	uid, err := preservedUID("BEGIN:VCARD\r\nUID:value\\,semi\\;slash\\\\x\r\nEND:VCARD\r\n", "")
+	uid, err := preservedUID("BEGIN:VCARD\r\nUID:value\\,semi\\;slash\\\\x\r\nEND:VCARD\r\n", "", "VCARD")
 	if err != nil || uid != `value,semi;slash\x` {
 		t.Fatalf("UID=%q err=%v", uid, err)
 	}
-	if _, err := preservedUID("BEGIN:VCARD\nFN:No UID\nEND:VCARD", ""); err == nil {
+	if _, err := preservedUID("BEGIN:VCARD\nFN:No UID\nEND:VCARD", "", "VCARD"); err == nil {
 		t.Fatal("missing UID accepted")
 	}
 }
@@ -158,7 +158,7 @@ func TestJSONNoOpDoesNotConsumeFlagValues(t *testing.T) {
 }
 
 func TestStructuredUpdateKeepsUIDWhitespace(t *testing.T) {
-	uid, err := preservedUID("BEGIN:VCARD\r\nUID:  existing-identity \r\nEND:VCARD\r\n", "")
+	uid, err := preservedUID("BEGIN:VCARD\r\nUID:  existing-identity \r\nEND:VCARD\r\n", "", "VCARD")
 	if err != nil {
 		t.Fatal(err)
 	}

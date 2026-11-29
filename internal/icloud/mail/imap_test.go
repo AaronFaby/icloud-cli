@@ -331,9 +331,7 @@ func TestSetFlagCommands(t *testing.T) {
 		`* 1 EXISTS`,
 		`A0001 OK SELECT completed`,
 		`A0002 OK STORE completed`,
-		`* 1 EXISTS`,
-		`A0003 OK SELECT completed`,
-		`A0004 OK STORE completed`,
+		`A0003 OK STORE completed`,
 	})
 	defer client.conn.Close()
 
@@ -347,8 +345,7 @@ func TestSetFlagCommands(t *testing.T) {
 	want := []string{
 		`A0001 SELECT "INBOX"`,
 		`A0002 UID STORE 123 +FLAGS.SILENT (\Flagged)`,
-		`A0003 SELECT "INBOX"`,
-		`A0004 UID STORE 123 -FLAGS.SILENT (\Seen)`,
+		`A0003 UID STORE 123 -FLAGS.SILENT (\Seen)`,
 	}
 	assertCommands(t, commands, want)
 }
@@ -358,9 +355,7 @@ func TestResponseSourceFlagCommands(t *testing.T) {
 		`* 1 EXISTS`,
 		`A0001 OK SELECT completed`,
 		`A0002 OK STORE completed`,
-		`* 1 EXISTS`,
-		`A0003 OK SELECT completed`,
-		`A0004 OK STORE completed`,
+		`A0003 OK STORE completed`,
 	})
 	defer client.conn.Close()
 
@@ -374,8 +369,7 @@ func TestResponseSourceFlagCommands(t *testing.T) {
 	want := []string{
 		`A0001 SELECT "INBOX"`,
 		`A0002 UID STORE 123 +FLAGS.SILENT (\Answered)`,
-		`A0003 SELECT "INBOX"`,
-		`A0004 UID STORE 123 +FLAGS.SILENT ($Forwarded)`,
+		`A0003 UID STORE 123 +FLAGS.SILENT ($Forwarded)`,
 	}
 	assertCommands(t, commands, want)
 }
@@ -404,9 +398,9 @@ func TestAppendDraftUsesDraftFlag(t *testing.T) {
 		commands <- line
 		tag = strings.Fields(line)[0]
 		_, _ = server.Write([]byte("+ Ready\r\n"))
-		if n, ok := literalSize(line); ok {
+		if n, ok, _ := literalSize(line); ok {
 			buf := make([]byte, n+2)
-			_, _ = reader.Read(buf)
+			_, _ = io.ReadFull(reader, buf)
 		}
 		_, _ = server.Write([]byte(tag + " OK APPEND completed\r\n"))
 	}()
@@ -769,7 +763,7 @@ func TestMailboxEncodingAcrossCommands(t *testing.T) {
 		}
 	}
 	client, commands := newScriptedIMAPClient(t, []string{
-		"A0001 OK", "A0002 OK", "A0003 OK", "A0004 OK", "A0005 OK", "A0006 OK", "A0007 OK", "A0008 OK",
+		"A0001 OK", "A0002 OK", "A0003 OK", "A0004 OK", "A0005 OK", "A0006 OK",
 	})
 	defer client.conn.Close()
 	for _, err := range []error{client.CreateFolder("日本語"), client.RenameFolder("日本語", "A&B"), client.DeleteFolder("日本語"), client.selectFolder("日本語"), client.Copy("日本語", "1", "A&B"), client.Move("日本語", "1", "A&B")} {
@@ -779,7 +773,7 @@ func TestMailboxEncodingAcrossCommands(t *testing.T) {
 	}
 	assertCommands(t, commands, []string{
 		`A0001 CREATE "&ZeVnLIqe-"`, `A0002 RENAME "&ZeVnLIqe-" "A&-B"`, `A0003 DELETE "&ZeVnLIqe-"`, `A0004 SELECT "&ZeVnLIqe-"`,
-		`A0005 SELECT "&ZeVnLIqe-"`, `A0006 UID COPY 1 "A&-B"`, `A0007 SELECT "&ZeVnLIqe-"`, `A0008 UID MOVE 1 "A&-B"`,
+		`A0005 UID COPY 1 "A&-B"`, `A0006 UID MOVE 1 "A&-B"`,
 	})
 }
 
@@ -863,7 +857,7 @@ func TestAppendAcceptsUntaggedResponseBeforeContinuation(t *testing.T) {
 			errCh <- err
 			return
 		}
-		n, _ := literalSize(strings.TrimSpace(line))
+		n, _, _ := literalSize(strings.TrimSpace(line))
 		_, err = io.CopyN(io.Discard, reader, int64(n+2))
 		if err == nil {
 			_, err = io.WriteString(server, "A0001 OK appended\r\n")
@@ -888,7 +882,7 @@ func TestIMAPRejectsStatusPrefixAndOmitsServerText(t *testing.T) {
 			t.Fatalf("status error = %v", err)
 		}
 	}
-	if _, ok := literalSize("* 1 FETCH (BODY[] {-1}"); ok {
+	if _, ok, invalid := literalSize("* 1 FETCH (BODY[] {-1}"); ok || !invalid {
 		t.Fatal("accepted negative literal")
 	}
 }
@@ -953,7 +947,7 @@ func TestUTF8SearchUsesLiteralAndRejectsRawCriteria(t *testing.T) {
 			}()
 			var err error
 			if filter {
-				_, err = client.ListMessagesWithOptions(MessageListOptions{Folder: "INBOX", From: "日本語", Unread: true})
+				_, err = client.ListMessagesWithOptions(MessageListOptions{Folder: "INBOX", From: "日本語", Unread: true, Limit: 25})
 			} else {
 				_, err = client.Search("INBOX", "日本語")
 			}
@@ -973,7 +967,7 @@ func TestFetchAttributesIgnoreFlagKeywordsAndQuotedValues(t *testing.T) {
 		`* 2 FETCH (FLAGS (UID 123 RFC822.SIZE 999 a[b) X-EXT "UID 123" UID 456 RFC822.SIZE 44 BODY[HEADER] {26}`,
 		")", "A0001 OK",
 	}, Literals: []string{raw}}
-	if _, found := requestedFetch(resp, "123"); found {
+	if _, found := requestedFetch(resp, "123", ""); found {
 		t.Fatal("selected UID keyword from FLAGS instead of UID attribute")
 	}
 	msg := parseFetch("INBOX", "456", resp, FetchOptions{})

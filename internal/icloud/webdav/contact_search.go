@@ -2,9 +2,10 @@ package webdav
 
 import (
 	"context"
-	"github.com/aaronfaby/icloud-cli/internal/output"
 	"strconv"
 	"strings"
+
+	"github.com/aaronfaby/icloud-cli/internal/output"
 )
 
 type ContactSearch struct {
@@ -54,7 +55,7 @@ func (c *Client) SearchContacts(ctx context.Context, book string, options Contac
 	body.WriteString(`</C:filter><C:limit><C:nresults>` + strconv.Itoa(options.Limit) + `</C:nresults></C:limit></C:addressbook-query>`)
 	resources, err := c.report(ctx, c.resourceURL(book), body.String(), "1")
 	if err != nil {
-		return nil, err
+		return nil, wrapRemote("carddav_search_failed", "failed to search iCloud contacts", err)
 	}
 	if len(resources) > options.Limit {
 		resources = resources[:options.Limit]
@@ -72,7 +73,7 @@ func contactFields(data string) (ContactFields, error) {
 	var result ContactFields
 	lines, err := parseContent(data, "VCARD")
 	if err != nil {
-		return result, err
+		return result, output.Remote("invalid_contact_data", "stored contact could not be parsed", nil)
 	}
 	for _, line := range lines {
 		if line.depth != 1 {

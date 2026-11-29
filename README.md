@@ -317,7 +317,7 @@ GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go test -race ./...
 Build a local binary:
 
 ```sh
-GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go build -o /private/tmp/icloud-cli ./cmd/icloud
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go build -o /tmp/icloud-cli ./cmd/icloud
 ```
 
 For live smoke tests, use disposable records and clean them up:

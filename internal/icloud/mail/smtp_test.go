@@ -136,10 +136,10 @@ func TestSMTPCommandNameRedactsAddressCommands(t *testing.T) {
 
 func TestEnvelopeAddressStripsDisplayName(t *testing.T) {
 	tests := map[string]string{
-		"sender@example.com":           "sender@example.com",
-		"Name <sender@example.com>":    "sender@example.com",
-		`"Quoted Name" <a@b.example>`:  "a@b.example",
-		"  Name <user@icloud.com>  ":   "user@icloud.com",
+		"sender@example.com":          "sender@example.com",
+		"Name <sender@example.com>":   "sender@example.com",
+		`"Quoted Name" <a@b.example>`: "a@b.example",
+		"  Name <user@icloud.com>  ":  "user@icloud.com",
 	}
 	for raw, want := range tests {
 		got, err := envelopeAddress(raw)

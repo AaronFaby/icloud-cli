@@ -66,6 +66,7 @@ func (c *IMAPClient) PollMessages(account string, opts PollOptions) (PollResult,
 	if err != nil {
 		return result, pollRemote(err, "imap_select_failed", "failed to select mail folder")
 	}
+	c.selected = folder
 	var validity, next uint64
 	for _, line := range resp.Lines {
 		for _, m := range uidStatePattern.FindAllStringSubmatch(line, -1) {
@@ -132,22 +133,20 @@ func (c *IMAPClient) PollMessages(account string, opts PollOptions) (PollResult,
 		if result.HasMore {
 			ids = ids[:opts.Limit]
 		}
-		pageBytes := 0
+		idStrings := make([]string, len(ids))
+		for i, uid := range ids {
+			idStrings[i] = strconv.FormatUint(uid, 10)
+		}
+		msgs, pageBytes, e := c.fetchByUID(folder, idStrings, FetchOptions{RawHeaders: opts.RawHeaders}, false)
+		if e != nil {
+			return PollResult{}, pollRemote(e, "imap_fetch_failed", "failed to fetch mail message")
+		}
+		if pageBytes > maxMessageBytes {
+			return PollResult{}, output.Remote("poll_page_limit", "poll header page exceeds 32 MiB; retry with a smaller limit", nil)
+		}
 		for _, uid := range ids {
 			id := strconv.FormatUint(uid, 10)
-			fetched, e := c.command("UID FETCH %s (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER])", id)
-			if e != nil {
-				return PollResult{}, pollRemote(e, "imap_fetch_failed", "failed to fetch mail message")
-			}
-			selected, found := requestedFetch(fetched, id)
-			if found {
-				for _, literal := range selected.Literals {
-					pageBytes += len(literal)
-				}
-				if pageBytes > maxMessageBytes {
-					return PollResult{}, output.Remote("poll_page_limit", "poll header page exceeds 32 MiB; retry with a smaller limit", nil)
-				}
-				msg := parseFetch(folder, id, selected, FetchOptions{RawHeaders: opts.RawHeaders})
+			if msg, ok := msgs[id]; ok {
 				result.Messages = append(result.Messages, msg.MessageSummary)
 			}
 			cursor.Next = uid + 1
@@ -157,7 +156,9 @@ func (c *IMAPClient) PollMessages(account string, opts PollOptions) (PollResult,
 		}
 	}
 	// Recheck before returning any cursor: mailbox identity may change during
-	// this page (for example following server failover).
+	// this page (for example following server failover). Force a new SELECT
+	// even when this page already selected the mailbox.
+	c.selected = ""
 	final, err := c.command("SELECT %s", quoteMailbox(folder))
 	if err != nil {
 		return PollResult{}, pollRemote(err, "imap_select_failed", "failed to select mail folder")
@@ -178,11 +179,11 @@ func (c *IMAPClient) PollMessages(account string, opts PollOptions) (PollResult,
 	return result, nil
 }
 
-// pollRemote maps a protocol failure to exit 4. Context cancellation and an
-// existing exit error stay as they are so validation and deadlines do not
-// look like an internal fault.
+// pollRemote maps a protocol or deadline failure to exit 4. A caller-initiated
+// cancellation stays unwrapped so it is distinct from a remote fault. Typed
+// exit errors, including validation, are preserved.
 func pollRemote(err error, code, message string) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	var exit *output.ExitError

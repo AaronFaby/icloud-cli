@@ -150,13 +150,13 @@ func Redacted(cfg Config, report SourceReport) map[string]any {
 }
 
 func loadFile(path string) (Config, error) {
-	b, err := os.ReadFile(path)
+	b, err := ReadRegularFile(path, maxConfigBytes)
 	if err != nil {
 		return Config{}, err
 	}
 	var cfg Config
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		return Config{}, fmt.Errorf("parse %s: %w", path, err)
+	if err := DecodeStrict(b, &cfg); err != nil {
+		return Config{}, fmt.Errorf("parse config: %w", err)
 	}
 	cfg.AppleID = strings.TrimSpace(cfg.AppleID)
 	cfg.AppPassword = strings.TrimSpace(cfg.AppPassword)

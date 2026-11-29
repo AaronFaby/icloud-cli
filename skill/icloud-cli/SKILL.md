@@ -70,10 +70,10 @@ Logs may include command lifecycle, timings, remote status codes, resource count
 Use Go 1.26 or newer, preferably a current patched release. In this workspace, keep Go's build cache inside the repo:
 
 ```sh
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go test ./...
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go vet ./...
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go test -race ./...
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go build -o /private/tmp/icloud-cli ./cmd/icloud
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go test ./...
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go vet ./...
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go test -race ./...
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go build -o /tmp/icloud-cli ./cmd/icloud
 ```
 
 Install the released CLI with Homebrew:
@@ -87,10 +87,10 @@ The Homebrew formula lives in `AaronFaby/homebrew-tap` and builds from tagged so
 For local smoke checks that do not contact iCloud:
 
 ```sh
-ICLOUD_CLI_LOG_FILE=/private/tmp/icloud-cli-smoke.log /private/tmp/icloud-cli services list
-ICLOUD_CLI_LOG_FILE=/private/tmp/icloud-cli-smoke.log /private/tmp/icloud-cli log status
-ICLOUD_CONFIG=/private/tmp/icloud-cli-missing.json /private/tmp/icloud-cli auth check
-/private/tmp/icloud-cli notes list
+ICLOUD_CLI_LOG_FILE=/tmp/icloud-cli-smoke.log /tmp/icloud-cli services list
+ICLOUD_CLI_LOG_FILE=/tmp/icloud-cli-smoke.log /tmp/icloud-cli log status
+ICLOUD_CONFIG=/tmp/icloud-cli-missing.json /tmp/icloud-cli auth check
+/tmp/icloud-cli notes list
 ```
 
 Expected exit codes:

@@ -165,12 +165,13 @@ func TestSMTPHeaderPhysicalLineLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		request SendRequest
+		fold    bool
 	}{
-		{"ASCII subject", SendRequest{Subject: strings.Repeat("long subject ", 100)}},
-		{"encoded subject", SendRequest{Subject: strings.Repeat("日本語", 100)}},
-		{"recipient list", SendRequest{To: strings.Fields(strings.Repeat("long-recipient@example.com ", 50))}},
-		{"custom value", SendRequest{Headers: map[string]string{"X-Long": strings.Repeat("a", 998)}}},
-		{"custom name", SendRequest{Headers: map[string]string{strings.Repeat("X", 998): "a"}}},
+		{"ASCII subject", SendRequest{Subject: strings.Repeat("long subject ", 100)}, true},
+		{"encoded subject", SendRequest{Subject: strings.Repeat("日本語", 100)}, true},
+		{"recipient list", SendRequest{To: strings.Fields(strings.Repeat("long-recipient@example.com ", 50))}, true},
+		{"custom value", SendRequest{Headers: map[string]string{"X-Long": strings.Repeat("a", 998)}}, false},
+		{"custom name", SendRequest{Headers: map[string]string{strings.Repeat("X", 998): "a"}}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := tc.request
@@ -179,6 +180,17 @@ func TestSMTPHeaderPhysicalLineLimit(t *testing.T) {
 				req.To = base.To
 			}
 			raw, err := buildMessage(req)
+			if tc.fold {
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, line := range strings.Split(strings.SplitN(string(raw), "\r\n\r\n", 2)[0], "\r\n") {
+					if len(line) > 998 {
+						t.Fatalf("oversized physical header: %d octets", len(line))
+					}
+				}
+				return
+			}
 			var typed *output.ExitError
 			if !errors.As(err, &typed) || typed.ExitCode != output.ExitValidation || typed.Err.Code != "header_too_long" || len(raw) != 0 {
 				t.Fatalf("oversized header accepted or incorrect error: bytes=%d err=%#v", len(raw), err)

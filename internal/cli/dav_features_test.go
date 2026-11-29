@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/aaronfaby/icloud-cli/internal/output"
 )
 
 func TestDAVFeaturesHelpAndPositionalValidation(t *testing.T) {
@@ -13,13 +15,13 @@ func TestDAVFeaturesHelpAndPositionalValidation(t *testing.T) {
 	for _, command := range [][]string{{"calendar", "events", "patch"}, {"contacts", "contacts", "patch"}, {"contacts", "contacts", "search"}} {
 		var out bytes.Buffer
 		args := append(append([]string{}, command...), "--help")
-		if code := Run(args, strings.NewReader(""), &out, &out); code != 0 || !strings.Contains(out.String(), `"ok": true`) {
-			t.Fatalf("%v %s", args, out.String())
+		if code := Run(args, strings.NewReader(""), &out, &out); code != output.ExitOK || !strings.Contains(out.String(), `"ok": true`) {
+			t.Fatalf("%v code=%d %s", args, code, out.String())
 		}
 		out.Reset()
 		args = append(append([]string{}, command...), "unexpected")
-		if code := Run(args, strings.NewReader(""), &out, &out); code == 0 {
-			t.Fatal("accepted positional")
+		if code := Run(args, strings.NewReader(""), &out, &out); code != output.ExitValidation || !strings.Contains(out.String(), `"code": "unexpected_arguments"`) {
+			t.Fatalf("args=%v code=%d %s", args, code, out.String())
 		}
 	}
 }
