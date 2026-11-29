@@ -24,11 +24,13 @@ Missing credentials, validation errors, unsupported services, and remote failure
 
 ## Status
 
-The current release is `v1.1.1`. It covers Mail, Calendar, and Contacts through documented Apple-compatible protocols and app-specific passwords. Earlier functionality has been smoke-tested against iCloud using disposable records.
+The current release is `v1.1.2`. It covers Mail, Calendar, and Contacts through documented Apple-compatible protocols and app-specific passwords. Earlier functionality has been smoke-tested against iCloud using disposable records.
 
 Version 1.1.0 adds attachments, polling, partial edits, timezone/all-day events, contact search, and security hardening. These changes have automated test coverage and code/security review but have not yet had live iCloud validation.
 
-Version 1.1.1 corrects mail poll error reporting, rejects raw IMAP search literals, aligns CalDAV and CardDAV with the 45-second deadline, and matches Sent, Drafts, and Trash by known mailbox name. Source builds require Go 1.26 or newer. Download the tagged release assets for this version; Homebrew availability follows the separate tap update.
+Version 1.1.1 corrects mail poll error reporting, rejects raw IMAP search literals, aligns CalDAV and CardDAV with the 45-second deadline, and matches Sent, Drafts, and Trash by known mailbox name. Source builds require Go 1.26 or newer.
+
+Version 1.1.2 keeps split IMAP FETCH bodies, folds outgoing headers that have a legal break, and reports mail poll deadlines and CalDAV/CardDAV transport failures as remote errors. Calendar and contact updates reject a second master UID. Calendar patches reject supplied ambiguous, lossy, or unordered event times. `golang.org/x/net` is v0.63.0, with indirect `golang.org/x/text` v0.44.0. Download the tagged release assets for this version; Homebrew availability follows the separate tap update.
 
 Release builds are produced for:
 
