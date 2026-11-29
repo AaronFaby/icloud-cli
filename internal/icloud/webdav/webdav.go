@@ -831,12 +831,14 @@ func ComponentUID(data, component string) (string, error) {
 	override := false
 	pending := ""
 	pendingSeen := false
+	pendingConflict := false
 	for _, line := range lines {
 		if line.name == "BEGIN" && strings.EqualFold(line.value, component) && line.depth == depth-1 {
 			inMaster = true
 			override = false
 			pending = ""
 			pendingSeen = false
+			pendingConflict = false
 			continue
 		}
 		if !inMaster {
@@ -844,7 +846,7 @@ func ComponentUID(data, component string) (string, error) {
 		}
 		if line.name == "END" && line.depth == depth && strings.EqualFold(line.value, component) {
 			if !override && pendingSeen {
-				if seen && pending != uid {
+				if pendingConflict || (seen && pending != uid) {
 					return "", output.Validation("ambiguous_resource_uid", "resource contains multiple UIDs; provide a raw replacement payload", nil)
 				}
 				uid = pending
@@ -857,7 +859,11 @@ func ComponentUID(data, component string) (string, error) {
 			override = true
 		}
 		if line.depth == depth && line.name == "UID" {
-			pending = unescapeText(line.value)
+			value := unescapeText(line.value)
+			if pendingSeen && value != pending {
+				pendingConflict = true
+			}
+			pending = value
 			pendingSeen = true
 		}
 	}

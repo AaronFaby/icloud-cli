@@ -442,7 +442,7 @@ func writeFoldedHeader(b *bytes.Buffer, name, value string) error {
 			b.WriteString("\r\n")
 			return nil
 		}
-		cut := foldCut(rest, 998-len(prefix))
+		cut := foldCut(rest, 998-len(prefix), foldsAsAddress(name), prefix == "")
 		if cut <= 0 {
 			return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
 		}
@@ -454,25 +454,58 @@ func writeFoldedHeader(b *bytes.Buffer, name, value string) error {
 	}
 }
 
-// foldCut returns the index of whitespace that starts the next physical line.
-// Breaks inside quoted strings are ignored so display names stay intact.
-func foldCut(rest string, room int) int {
-	if room > len(rest) {
-		room = len(rest)
+func foldsAsAddress(name string) bool {
+	switch strings.ToLower(name) {
+	case "from", "to", "cc", "bcc", "reply-to", "sender", "resent-from", "resent-sender", "resent-to", "resent-cc", "resent-bcc", "resent-reply-to":
+		return true
+	default:
+		return false
 	}
-	quoted := false
+}
+
+// foldCut returns the index of whitespace that starts the next physical line.
+// Address headers keep quoted strings, including backslash escapes, intact.
+func foldCut(rest string, room int, address, continuation bool) int {
+	if room < 0 {
+		return -1
+	}
+	last := room
+	if last >= len(rest) {
+		last = len(rest) - 1
+	}
+	quoted, escaped := false, false
 	best := -1
-	for i := 0; i < room; i++ {
-		switch rest[i] {
-		case '"':
+	for i := 0; i <= last; i++ {
+		c := rest[i]
+		if address && escaped {
+			escaped = false
+			continue
+		}
+		if address && c == '\\' {
+			escaped = true
+			continue
+		}
+		if address && c == '"' {
 			quoted = !quoted
-		case ' ', '\t':
-			if !quoted {
-				best = i
+			continue
+		}
+		if (c == ' ' || c == '\t') && !quoted {
+			if continuation && onlyWSP(rest[:i]) {
+				continue
 			}
+			best = i
 		}
 	}
 	return best
+}
+
+func onlyWSP(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != ' ' && s[i] != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 func encodeHeader(value string) string {

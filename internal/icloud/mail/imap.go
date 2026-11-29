@@ -554,10 +554,16 @@ func (c *IMAPClient) fetchByUID(folder string, ids []string, opts FetchOptions, 
 		}
 		tag := fmt.Sprintf("A%04d", c.tag)
 		merged, order := mergeFetchGroups(fetchGroups(resp, tag))
+		wanted := make(map[string]struct{}, len(part))
+		for _, id := range part {
+			wanted[id] = struct{}{}
+		}
 		for _, id := range order {
+			if _, ok := wanted[id]; !ok {
+				continue
+			}
 			group := merged[id]
-			attrs := fetchAttributes(group.Lines)
-			if !fetchHasRequestedBody(attrs, opts) {
+			if !linesHaveRequestedBody(group.Lines, opts) {
 				continue
 			}
 			added := 0
@@ -1154,9 +1160,17 @@ func mergeFetchGroups(groups []imapResponse) (map[string]imapResponse, []string)
 	return merged, order
 }
 
-func fetchHasRequestedBody(attrs map[string]string, opts FetchOptions) bool {
-	_, full := attrs["BODY[]"]
-	_, header := attrs["BODY[HEADER]"]
+// linesHaveRequestedBody reports whether any FETCH in the response carries the requested body section.
+func linesHaveRequestedBody(lines []string, opts FetchOptions) bool {
+	full, header := false, false
+	for _, attrs := range fetchAttributeGroups(lines) {
+		if _, ok := attrs["BODY[]"]; ok {
+			full = true
+		}
+		if _, ok := attrs["BODY[HEADER]"]; ok {
+			header = true
+		}
+	}
 	if wantsFullMessage(opts) {
 		return full
 	}

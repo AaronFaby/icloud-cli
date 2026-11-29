@@ -123,6 +123,23 @@ func TestComponentUIDIgnoresDetachedInstance(t *testing.T) {
 	}
 }
 
+func TestComponentUIDRejectsDuplicateUID(t *testing.T) {
+	for _, data := range []string{
+		"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:first\r\nUID:second\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+		"BEGIN:VCARD\r\nUID:first\r\nUID:second\r\nEND:VCARD\r\n",
+	} {
+		component := "VEVENT"
+		if strings.Contains(data, "VCARD") {
+			component = "VCARD"
+		}
+		_, err := ComponentUID(data, component)
+		var exit *output.ExitError
+		if !errors.As(err, &exit) || exit.Err.Code != "ambiguous_resource_uid" {
+			t.Fatalf("%s error = %#v", component, err)
+		}
+	}
+}
+
 func TestDAVParseAndTransportKeepOperationCodes(t *testing.T) {
 	client := New(CalendarBase, config.Config{AppleID: "user", AppPassword: "secret"})
 	step := 0

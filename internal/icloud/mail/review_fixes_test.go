@@ -391,3 +391,142 @@ func TestFoldedHeadersRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitFetchBodyAfterFlags(t *testing.T) {
+	raw := "Subject: full\r\n\r\nbody"
+	lines := []string{
+		"A0001 OK selected",
+		`* 1 FETCH (UID 5 FLAGS (\Seen))`,
+		fmt.Sprintf("* 1 FETCH (UID 5 BODY[] {%d}", len(raw)),
+		raw + ")",
+		"A0001 OK fetch",
+	}
+	client, _ := newScriptedIMAPClient(t, lines)
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	msg, err := client.FetchMessageWithOptions("INBOX", "5", FetchOptions{IncludeRaw: true})
+	if err != nil || msg.Raw != raw || len(msg.Flags) != 1 || msg.Flags[0] != `\Seen` {
+		t.Fatalf("raw=%q flags=%#v err=%v", msg.Raw, msg.Flags, err)
+	}
+}
+
+func TestSplitFetchFullBodyAfterHeader(t *testing.T) {
+	header := "Subject: header-only\r\n\r\n"
+	raw := "Subject: full\r\n\r\nbody"
+	lines := []string{
+		"A0001 OK selected",
+		fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}", len(header)),
+		header + ")",
+		fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (\\Seen) BODY[] {%d}", len(raw)),
+		raw + ")",
+		"A0001 OK fetch",
+	}
+	client, _ := newScriptedIMAPClient(t, lines)
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	msg, err := client.FetchMessageWithOptions("INBOX", "5", FetchOptions{IncludeRaw: true})
+	if err != nil || msg.Raw != raw || len(msg.Flags) != 1 || msg.Flags[0] != `\Seen` {
+		t.Fatalf("raw=%q flags=%#v err=%v", msg.Raw, msg.Flags, err)
+	}
+}
+
+func TestPollBudgetIgnoresUnsolicitedFetch(t *testing.T) {
+	previous := maxPollPageBytes
+	maxPollPageBytes = 64
+	t.Cleanup(func() { maxPollPageBytes = previous })
+	header := "Subject: hi\r\n\r\n"
+	extra := strings.Repeat("x", 200)
+	lines := []string{
+		"* OK [UIDVALIDITY 4] stable",
+		"* OK [UIDNEXT 3] next",
+		"A0001 OK selected",
+		"* SEARCH 1",
+		"A0001 OK search",
+		fmt.Sprintf("* 9 FETCH (UID 9 FLAGS () RFC822.SIZE 200 BODY[HEADER] {%d}", len(extra)),
+		extra + ")",
+		fmt.Sprintf("* 1 FETCH (UID 1 FLAGS () RFC822.SIZE 1 BODY[HEADER] {%d}", len(header)),
+		header + ")",
+		"A0001 OK fetch",
+		"* OK [UIDVALIDITY 4] stable",
+		"* OK [UIDNEXT 3] next",
+		"A0001 OK selected",
+	}
+	client, _ := newScriptedIMAPClient(t, lines)
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	result, err := client.PollMessages("user@example.com", PollOptions{Limit: 10})
+	if err != nil || len(result.Messages) != 1 || result.Messages[0].ID != "1" {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestFoldedAddressEscapesAndUnstructuredQuotes(t *testing.T) {
+	tos := []string{`"Alice \" Bob" <alice@example.com>`}
+	for i := 0; i < 50; i++ {
+		tos = append(tos, fmt.Sprintf("person%02d@example.com", i))
+	}
+	subject := `10" ` + strings.TrimRight(strings.Repeat("monitor ", 200), " ")
+	raw, err := buildMessage(SendRequest{From: "sender@example.com", To: tos, Subject: subject, Text: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := netmail.ReadMessage(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Header.Get("Subject") != subject {
+		t.Fatalf("subject=%q", msg.Header.Get("Subject"))
+	}
+	addrs, err := msg.Header.AddressList("To")
+	if err != nil || len(addrs) != len(tos) || addrs[0].Name != `Alice " Bob` {
+		t.Fatalf("to=%v err=%v", addrs, err)
+	}
+	assertHeaderLines(t, raw)
+}
+
+func TestFoldedHeaderKeepsBoundarySpaces(t *testing.T) {
+	subject := strings.Repeat("a", 988) + "  " + strings.Repeat("b", 997)
+	raw, err := buildMessage(SendRequest{From: "sender@example.com", To: []string{"bob@example.com"}, Subject: subject, Text: "body"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := netmail.ReadMessage(strings.NewReader(string(raw))); err != nil {
+		t.Fatal(err)
+	}
+	if got := unfoldedHeader(string(raw), "Subject"); got != subject {
+		t.Fatalf("unfolded subject = %q", got)
+	}
+	assertHeaderLines(t, raw)
+}
+
+func unfoldedHeader(raw, name string) string {
+	header, _, _ := strings.Cut(raw, "\r\n\r\n")
+	var value string
+	reading := false
+	for _, line := range strings.Split(header, "\r\n") {
+		if strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t") {
+			if reading {
+				value += line
+			}
+			continue
+		}
+		reading = len(line) > len(name) && strings.EqualFold(line[:len(name)+1], name+":")
+		if reading {
+			value = strings.TrimPrefix(line[len(name)+1:], " ")
+		}
+	}
+	return value
+}
+
+func assertHeaderLines(t *testing.T, raw []byte) {
+	t.Helper()
+	header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	for _, line := range strings.Split(header, "\r\n") {
+		if len(line) > 998 {
+			t.Fatalf("header line is %d octets", len(line))
+		}
+		if line != "" && strings.Trim(line, " \t") == "" {
+			t.Fatalf("whitespace-only header line %q", line)
+		}
+	}
+}
