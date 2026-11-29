@@ -324,11 +324,9 @@ func buildMessage(req SendRequest) ([]byte, error) {
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		line := k + ": " + encodeHeader(headers[k])
-		if len(line) > 998 {
-			return nil, output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
+		if err := writeFoldedHeader(&b, k, encodeHeader(headers[k])); err != nil {
+			return nil, err
 		}
-		b.WriteString(line + "\r\n")
 	}
 	if len(attachments) > 0 {
 		writer := multipart.NewWriter(&b)
@@ -349,7 +347,9 @@ func buildMessage(req SendRequest) ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			part.Write(body.Bytes())
+			if _, err := part.Write(body.Bytes()); err != nil {
+				return nil, err
+			}
 		} else if err := writePart(writer, "text/plain; charset=utf-8", req.Text); err != nil {
 			return nil, err
 		}
@@ -364,7 +364,9 @@ func buildMessage(req SendRequest) ([]byte, error) {
 				if len(encoded) < n {
 					n = len(encoded)
 				}
-				fmt.Fprint(part, encoded[:n], "\r\n")
+				if _, err := fmt.Fprint(part, encoded[:n], "\r\n"); err != nil {
+					return nil, err
+				}
 				encoded = encoded[n:]
 			}
 		}
@@ -421,6 +423,89 @@ func writePart(writer *multipart.Writer, contentType string, body string) error 
 		return err
 	}
 	return qp.Close()
+}
+
+func writeFoldedHeader(b *bytes.Buffer, name, value string) error {
+	if len(name)+1 > 998 {
+		return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
+	}
+	if len(name)+2+len(value) <= 998 {
+		b.WriteString(name + ": " + value + "\r\n")
+		return nil
+	}
+	rest := value
+	prefix := name + ": "
+	for {
+		if len(prefix)+len(rest) <= 998 {
+			b.WriteString(prefix)
+			b.WriteString(rest)
+			b.WriteString("\r\n")
+			return nil
+		}
+		cut := foldCut(rest, 998-len(prefix), foldsAsAddress(name), prefix == "")
+		if cut <= 0 {
+			return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
+		}
+		b.WriteString(prefix)
+		b.WriteString(rest[:cut])
+		b.WriteString("\r\n")
+		rest = rest[cut:]
+		prefix = ""
+	}
+}
+
+func foldsAsAddress(name string) bool {
+	switch strings.ToLower(name) {
+	case "from", "to", "cc", "bcc", "reply-to", "sender", "resent-from", "resent-sender", "resent-to", "resent-cc", "resent-bcc", "resent-reply-to":
+		return true
+	default:
+		return false
+	}
+}
+
+// foldCut returns the index of whitespace that starts the next physical line.
+// Address headers keep quoted strings, including backslash escapes, intact.
+func foldCut(rest string, room int, address, continuation bool) int {
+	if room < 0 {
+		return -1
+	}
+	last := room
+	if last >= len(rest) {
+		last = len(rest) - 1
+	}
+	quoted, escaped := false, false
+	best := -1
+	for i := 0; i <= last; i++ {
+		c := rest[i]
+		if address && escaped {
+			escaped = false
+			continue
+		}
+		if address && c == '\\' {
+			escaped = true
+			continue
+		}
+		if address && c == '"' {
+			quoted = !quoted
+			continue
+		}
+		if (c == ' ' || c == '\t') && !quoted {
+			if continuation && onlyWSP(rest[:i]) {
+				continue
+			}
+			best = i
+		}
+	}
+	return best
+}
+
+func onlyWSP(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != ' ' && s[i] != '\t' {
+			return false
+		}
+	}
+	return true
 }
 
 func encodeHeader(value string) string {

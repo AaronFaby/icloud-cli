@@ -76,7 +76,7 @@ func TestPollSnapshotPagingAndReset(t *testing.T) {
 	}
 	state[1] = "* OK [UIDNEXT 10] next"
 	lines = append([]string{}, state...)
-	lines = append(lines, "* SEARCH 3 7 9", "A0001 OK search", "A0001 OK expunged", "* 2 FETCH (UID 7 BODY[HEADER] {17}", "Subject: last\r\n\r\n)", "A0001 OK fetch")
+	lines = append(lines, "* SEARCH 3 7 9", "A0001 OK search", "* 2 FETCH (UID 7 BODY[HEADER] {17}", "Subject: last\r\n\r\n)", "A0001 OK fetch")
 	lines = append(lines, state...)
 	c2, _ := newScriptedIMAPClient(t, lines)
 	defer c2.conn.Close()

@@ -41,6 +41,8 @@ type FetchOptions struct {
 	RawHeaders         bool
 	BodyMode           string
 	IncludeAttachments bool
+	// SkipBodyCopy leaves Message.Body empty when the caller only needs Raw.
+	SkipBodyCopy bool
 }
 
 type Message struct {

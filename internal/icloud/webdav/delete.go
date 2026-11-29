@@ -39,7 +39,7 @@ func (c *Client) verifiedDeleteTarget(ctx context.Context, requestURL, contentTy
 	invalid := output.Validation("unsafe_delete_target", "delete requires a verified individual resource of the expected service with a strong ETag", nil)
 	req, err := http.NewRequestWithContext(ctx, "PROPFIND", requestURL, strings.NewReader(`<D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontenttype/><D:getetag/></D:prop></D:propfind>`))
 	if err != nil {
-		return "", "", err
+		return "", "", remoteTransport(err)
 	}
 	if req.URL.Fragment != "" || req.URL.Path == "" || path.Clean(req.URL.Path) == "/" {
 		return "", "", invalid
@@ -51,7 +51,7 @@ func (c *Client) verifiedDeleteTarget(ctx context.Context, requestURL, contentTy
 	req.Header.Set("Depth", "0")
 	resp, err := c.do(req)
 	if err != nil {
-		return "", "", err
+		return "", "", remoteTransport(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -64,7 +64,7 @@ func (c *Client) verifiedDeleteTarget(ctx context.Context, requestURL, contentTy
 	const maxMetadata = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMetadata+1))
 	if err != nil {
-		return "", "", err
+		return "", "", remoteTransport(err)
 	}
 	if len(data) > maxMetadata {
 		return "", "", invalid

@@ -101,10 +101,18 @@ func (c *Client) PutEvent(ctx context.Context, calendarHref, id, calendarData, e
 }
 
 func (c *Client) putEvent(ctx context.Context, calendarHref, id, calendarData string, create bool, etag string) (Resource, error) {
-	if strings.TrimSpace(id) == "" {
-		id = eventUID(calendarData)
+	derived := strings.TrimSpace(id) == ""
+	if derived {
+		var err error
+		id, err = derivedResourceID(calendarData, "VEVENT", "event-")
+		if err != nil {
+			return Resource{}, err
+		}
 	}
 	requestURL := c.eventURL(calendarHref, id)
+	if derived {
+		requestURL = c.containedResourceURL(calendarHref, id, ".ics")
+	}
 	if requestURL == "" {
 		return Resource{}, output.Validation("invalid_event_id", "event id is invalid", map[string]string{"id": id})
 	}
@@ -153,10 +161,18 @@ func (c *Client) PutContact(ctx context.Context, bookHref, id, vcard, etag strin
 }
 
 func (c *Client) putContact(ctx context.Context, bookHref, id, vcard string, create bool, etag string) (Resource, error) {
-	if strings.TrimSpace(id) == "" {
-		id = vcardUID(vcard)
+	derived := strings.TrimSpace(id) == ""
+	if derived {
+		var err error
+		id, err = derivedResourceID(vcard, "VCARD", "contact-")
+		if err != nil {
+			return Resource{}, err
+		}
 	}
 	requestURL := c.contactURL(bookHref, id)
+	if derived {
+		requestURL = c.containedResourceURL(bookHref, id, ".vcf")
+	}
 	if requestURL == "" {
 		return Resource{}, output.Validation("invalid_contact_id", "contact id is invalid", map[string]string{"id": id})
 	}
@@ -210,7 +226,7 @@ func (c *Client) xmlRequest(ctx context.Context, method string, requestURL strin
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewBufferString(body))
 	if err != nil {
-		return nil, err
+		return nil, remoteTransport(err)
 	}
 	if err := c.authorize(req); err != nil {
 		return nil, err
@@ -265,7 +281,7 @@ func (c *Client) get(ctx context.Context, requestURL string) (Resource, error) {
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, "GET", requestURL, nil)
 	if err != nil {
-		return Resource{}, err
+		return Resource{}, remoteTransport(err)
 	}
 	if err := c.authorize(req); err != nil {
 		return Resource{}, err
@@ -273,7 +289,7 @@ func (c *Client) get(ctx context.Context, requestURL string) (Resource, error) {
 	resp, err := c.do(req)
 	if err != nil {
 		logging.Error("webdav_get_transport_failed", "url", logging.SanitizedURL(requestURL), "duration_ms", time.Since(start).Milliseconds(), "error", err.Error())
-		return Resource{}, err
+		return Resource{}, remoteTransport(err)
 	}
 	defer resp.Body.Close()
 	logging.Info("webdav_response", "method", "GET", "url", logging.SanitizedURL(requestURL), "status", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds())
@@ -288,7 +304,7 @@ func (c *Client) get(ctx context.Context, requestURL string) (Resource, error) {
 	b, err := readDAVBody(resp.Body)
 	if err != nil {
 		logging.Error("webdav_get_read_failed", "url", logging.SanitizedURL(requestURL), "error", err.Error())
-		return Resource{}, err
+		return Resource{}, remoteTransport(err)
 	}
 	logging.Info("webdav_get_success", "url", logging.SanitizedURL(requestURL), "response_bytes", len(b))
 	return Resource{Href: requestURL, ETag: resp.Header.Get("ETag"), Data: string(b)}, nil
@@ -298,7 +314,7 @@ func (c *Client) put(ctx context.Context, requestURL string, contentType string,
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, "PUT", requestURL, strings.NewReader(data))
 	if err != nil {
-		return Resource{}, err
+		return Resource{}, remoteTransport(err)
 	}
 	if err := c.authorize(req); err != nil {
 		return Resource{}, err
@@ -315,7 +331,7 @@ func (c *Client) put(ctx context.Context, requestURL string, contentType string,
 	resp, err := c.do(req)
 	if err != nil {
 		logging.Error("webdav_put_transport_failed", "url", logging.SanitizedURL(requestURL), "duration_ms", time.Since(start).Milliseconds(), "error", err.Error())
-		return Resource{}, err
+		return Resource{}, remoteTransport(err)
 	}
 	defer resp.Body.Close()
 	logging.Info("webdav_response", "method", "PUT", "url", logging.SanitizedURL(requestURL), "status", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds(), "request_bytes", len(data))
@@ -340,7 +356,7 @@ func (c *Client) delete(ctx context.Context, requestURL, contentType string) err
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, "DELETE", requestURL, nil)
 	if err != nil {
-		return err
+		return remoteTransport(err)
 	}
 	req.Header.Set("If-Match", etag)
 	if err := c.authorize(req); err != nil {
@@ -349,7 +365,7 @@ func (c *Client) delete(ctx context.Context, requestURL, contentType string) err
 	resp, err := c.do(req)
 	if err != nil {
 		logging.Error("webdav_delete_transport_failed", "url", logging.SanitizedURL(requestURL), "duration_ms", time.Since(start).Milliseconds(), "error", err.Error())
-		return err
+		return remoteTransport(err)
 	}
 	defer resp.Body.Close()
 	logging.Info("webdav_response", "method", "DELETE", "url", logging.SanitizedURL(requestURL), "status", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds())
@@ -623,6 +639,10 @@ func wrapRemote(code, message string, err error) error {
 	return output.Remote(code, message, err.Error())
 }
 
+func remoteTransport(err error) error {
+	return wrapRemote("webdav_transport_failed", "iCloud WebDAV request failed", err)
+}
+
 func isExitCode(err error, code string) bool {
 	if err == nil {
 		return false
@@ -647,6 +667,19 @@ func (c *Client) eventURL(calendarHref, id string) string {
 		id += ".ics"
 	}
 	return c.childURL(calendarHref, id)
+}
+
+// containedResourceURL builds a child of the requested collection.
+// A UID taken from a payload must not select eventURL's absolute-href branch.
+func (c *Client) containedResourceURL(parent, id, ext string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || strings.HasPrefix(id, "/") || strings.Contains(id, "://") || strings.ContainsAny(id, `/\`) || containsPathTraversal(id) {
+		return ""
+	}
+	if !strings.HasSuffix(strings.ToLower(id), ext) {
+		id += ext
+	}
+	return c.childURL(parent, id)
 }
 
 func (c *Client) contactURL(bookHref, id string) string {
@@ -781,22 +814,75 @@ func escapeXMLAttr(s string) string {
 	return b.String()
 }
 
-func eventUID(calendarData string) string {
-	return firstLineValue(calendarData, "UID:", "event-"+rand.Text())
-}
-
-func vcardUID(vcard string) string {
-	return firstLineValue(vcard, "UID:", "contact-"+rand.Text())
-}
-
-func firstLineValue(data, prefix, fallback string) string {
-	for _, line := range strings.Split(data, "\n") {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(strings.ToUpper(line), prefix) {
-			return strings.TrimSpace(line[len(prefix):])
+// ComponentUID returns the UID of the single master VEVENT (depth 2) or VCARD (depth 1).
+// Nested components such as VALARM, and detached recurrence instances, are ignored.
+func ComponentUID(data, component string) (string, error) {
+	lines, err := parseContent(data, component)
+	if err != nil {
+		return "", err
+	}
+	depth := 1
+	if strings.EqualFold(component, "VEVENT") {
+		depth = 2
+	}
+	var uid string
+	seen := false
+	inMaster := false
+	override := false
+	pending := ""
+	pendingSeen := false
+	pendingConflict := false
+	for _, line := range lines {
+		if line.name == "BEGIN" && strings.EqualFold(line.value, component) && line.depth == depth-1 {
+			inMaster = true
+			override = false
+			pending = ""
+			pendingSeen = false
+			pendingConflict = false
+			continue
+		}
+		if !inMaster {
+			continue
+		}
+		if line.name == "END" && line.depth == depth && strings.EqualFold(line.value, component) {
+			if !override && pendingSeen {
+				if pendingConflict || (seen && pending != uid) {
+					return "", output.Validation("ambiguous_resource_uid", "resource contains multiple UIDs; provide a raw replacement payload", nil)
+				}
+				uid = pending
+				seen = true
+			}
+			inMaster = false
+			continue
+		}
+		if line.depth == depth && line.name == "RECURRENCE-ID" {
+			override = true
+		}
+		if line.depth == depth && line.name == "UID" {
+			value := unescapeText(line.value)
+			if pendingSeen && value != pending {
+				pendingConflict = true
+			}
+			pending = value
+			pendingSeen = true
 		}
 	}
-	return fallback
+	if !seen || strings.TrimSpace(uid) == "" {
+		return "", output.Validation("missing_resource_uid", "existing resource has no UID; provide a raw replacement payload", nil)
+	}
+	return uid, nil
+}
+
+func derivedResourceID(data, component, prefix string) (string, error) {
+	uid, err := ComponentUID(data, component)
+	if err == nil {
+		return uid, nil
+	}
+	var exitErr *output.ExitError
+	if errors.As(err, &exitErr) && (exitErr.Err.Code == "missing_resource_uid" || exitErr.Err.Code == "invalid_patch") {
+		return prefix + rand.Text(), nil
+	}
+	return "", err
 }
 
 // maxDAVBody bounds both XML query responses and individual resource bodies.

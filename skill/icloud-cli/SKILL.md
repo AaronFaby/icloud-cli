@@ -70,10 +70,10 @@ Logs may include command lifecycle, timings, remote status codes, resource count
 Use Go 1.26 or newer, preferably a current patched release. In this workspace, keep Go's build cache inside the repo:
 
 ```sh
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go test ./...
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go vet ./...
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go test -race ./...
-GOCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gocache GOMODCACHE=/Users/aaronfaby/Projects/Codex/icloud-cli/.gomodcache go build -o /private/tmp/icloud-cli ./cmd/icloud
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go test ./...
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go vet ./...
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go test -race ./...
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go build -o /tmp/icloud-cli ./cmd/icloud
 ```
 
 Install the released CLI with Homebrew:
@@ -87,10 +87,10 @@ The Homebrew formula lives in `AaronFaby/homebrew-tap` and builds from tagged so
 For local smoke checks that do not contact iCloud:
 
 ```sh
-ICLOUD_CLI_LOG_FILE=/private/tmp/icloud-cli-smoke.log /private/tmp/icloud-cli services list
-ICLOUD_CLI_LOG_FILE=/private/tmp/icloud-cli-smoke.log /private/tmp/icloud-cli log status
-ICLOUD_CONFIG=/private/tmp/icloud-cli-missing.json /private/tmp/icloud-cli auth check
-/private/tmp/icloud-cli notes list
+ICLOUD_CLI_LOG_FILE=/tmp/icloud-cli-smoke.log /tmp/icloud-cli services list
+ICLOUD_CLI_LOG_FILE=/tmp/icloud-cli-smoke.log /tmp/icloud-cli log status
+ICLOUD_CONFIG=/tmp/icloud-cli-missing.json /tmp/icloud-cli auth check
+/tmp/icloud-cli notes list
 ```
 
 Expected exit codes:
@@ -130,7 +130,7 @@ Mail behavior notes:
 
 - Send uses SMTP and saves a copy to the detected Sent mailbox over IMAP.
 - Once SMTP accepts a message, cleanup or Sent-copy failure must not trigger a duplicate send; inspect `sent_copy.ok`. IMAP sessions are bounded to 30 seconds, SMTP sends and DAV operations to 45 seconds.
-- Outgoing encoded header lines over 998 bytes are rejected before sending or saving a draft.
+- Outgoing encoded header lines that cannot be folded to 998 octets are rejected before sending or saving a draft.
 - Reply, reply-all, and forward are text-threading commands; replies preserve `In-Reply-To` and `References`, forwards use `Fwd:` subject handling, actual sends preserve Sent-copy behavior, `--dry-run` previews metadata without mutation, and `--draft` appends to Drafts without sending.
 - Send, reply, reply-all, and forward accept an `attachments` array: each entry uses `path` (regular file) or `content_base64`, plus optional `filename` and `content_type`. Forward alone accepts `include_attachments:true` to copy source files; default false. Previews expose filename/type/size, not paths or content. Quotes remain plain text. Limits: 100 attachments, 20 MiB decoded total, 32 MiB encoded message.
 - Poll returns `messages`, `next_cursor`, and `has_more`. Save the next cursor only after processing a successful page; retries may repeat messages. Default first poll includes existing mail; `--start-now` checkpoints after current mail and cannot combine with `--cursor`. Drain `has_more` pages, then reuse the completed cursor for future arrivals. Cursors bind to account/folder/UIDVALIDITY; `mailbox_reset` requires explicit restart. Poll does not mark read or report flag/deletion changes. Page limits: 1–1,000 messages (default100), 32 MiB fetched headers.

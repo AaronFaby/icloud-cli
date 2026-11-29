@@ -66,9 +66,11 @@ func LoadConfig() Config {
 	out := Config{
 		Destination: DestinationFile,
 		Level:       defaultLevel,
-		FilePath:    defaultFilePath(),
 		SizeMB:      defaultSizeMB,
 		History:     defaultHistory,
+	}
+	if path, ok := defaultFilePath(); ok {
+		out.FilePath = path
 	}
 
 	if value := strings.TrimSpace(os.Getenv(EnvLog)); value != "" {
@@ -110,6 +112,10 @@ func LoadConfig() Config {
 			out.History = n
 		}
 	}
+	if out.Destination == DestinationFile && strings.TrimSpace(out.FilePath) == "" {
+		out.Destination = DestinationStderr
+		out.Warnings = append(out.Warnings, "user cache directory is unavailable; logging to stderr")
+	}
 
 	return out
 }
@@ -119,7 +125,9 @@ func Configure(config Config, stderr io.Writer) Config {
 	handlerOpts := &slog.HandlerOptions{Level: level, ReplaceAttr: func(_ []string, attr slog.Attr) slog.Attr {
 		// Remote and parser error strings can echo credentials or user content.
 		// Keep the event, error code, status, and timing, never the echoed text.
-		if attr.Key == "error" || attr.Key == "error_message" {
+		switch attr.Key {
+		case "error", "error_message", "folder", "config_path":
+			// Folder names and config paths are user-chosen and can identify a mailbox or account.
 			return slog.String(attr.Key, "[redacted]")
 		}
 		return attr
@@ -324,12 +332,12 @@ func slogLevel(level string) slog.Level {
 	}
 }
 
-func defaultFilePath() string {
+func defaultFilePath() (string, bool) {
 	base, err := os.UserCacheDir()
 	if err != nil || strings.TrimSpace(base) == "" {
-		base = os.TempDir()
+		return "", false
 	}
-	return filepath.Join(base, "icloud-cli", "icloud.log")
+	return filepath.Join(base, "icloud-cli", "icloud.log"), true
 }
 
 func splitFlag(arg string) (string, bool) {

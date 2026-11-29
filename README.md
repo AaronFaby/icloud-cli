@@ -170,7 +170,7 @@ Each attachment accepts `path` or `content_base64`, with optional `filename` and
 
 Successful sends are accepted by SMTP and then copied to the detected Sent mailbox over IMAP. If SMTP succeeds but saving the sent copy fails, the command reports `sent_copy.ok=false` instead of retrying the send.
 
-Outgoing headers exceeding the 998-byte encoded line limit return a validation error before sending or saving a draft. Shorten the field or recipient list when this occurs.
+Outgoing header lines that cannot be folded to 998 octets return a validation error before sending or saving a draft.
 
 IMAP sessions have a 30-second deadline; SMTP sends and DAV operations have 45-second deadlines. Saving a Sent copy uses a separate IMAP session. Once SMTP accepts the message, a cleanup failure does not turn the send into a failure that could trigger a duplicate retry.
 
@@ -317,7 +317,7 @@ GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go test -race ./...
 Build a local binary:
 
 ```sh
-GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go build -o /private/tmp/icloud-cli ./cmd/icloud
+GOCACHE="$PWD/.gocache" GOMODCACHE="$PWD/.gomodcache" go build -o /tmp/icloud-cli ./cmd/icloud
 ```
 
 For live smoke tests, use disposable records and clean them up:

@@ -17,7 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -26,12 +26,17 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
+          set -euo pipefail
           GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
           if [ -z "$GH_TOKEN" ]; then
-            echo "HOMEBREW_TAP_TOKEN is empty"
+            echo "HOMEBREW_TAP_TOKEN is empty" >&2
             exit 1
           fi
-          revision="$(git rev-list -n 1 "$TAG")"
+          if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "tag must be a version tag" >&2
+            exit 1
+          fi
+          revision="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
           echo "Dispatching $TAG at $revision"
           gh workflow run bump-icloud.yml \
             --repo AaronFaby/homebrew-tap \
