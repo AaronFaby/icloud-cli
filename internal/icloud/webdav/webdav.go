@@ -236,7 +236,7 @@ func (c *Client) xmlRequest(ctx context.Context, method string, requestURL strin
 	resp, err := c.do(req)
 	if err != nil {
 		logging.Error("webdav_request_transport_failed", "method", method, "url", logging.SanitizedURL(requestURL), "duration_ms", time.Since(start).Milliseconds(), "error", err.Error())
-		return nil, remoteTransport(err)
+		return nil, err
 	}
 	defer resp.Body.Close()
 	logging.Info("webdav_response", "method", method, "url", logging.SanitizedURL(requestURL), "status", resp.StatusCode, "duration_ms", time.Since(start).Milliseconds(), "request_bytes", len(body))
@@ -252,12 +252,12 @@ func (c *Client) xmlRequest(ctx context.Context, method string, requestURL strin
 	b, err := readDAVBody(resp.Body)
 	if err != nil {
 		logging.Error("webdav_response_read_failed", "method", method, "url", logging.SanitizedURL(requestURL), "error", err.Error())
-		return nil, remoteTransport(err)
+		return nil, err
 	}
 	resources, err := parseMultistatus(b)
 	if err != nil {
 		logging.Error("webdav_parse_failed", "method", method, "url", logging.SanitizedURL(requestURL), "response_bytes", len(b), "error", err.Error())
-		return nil, remoteTransport(err)
+		return nil, err
 	}
 	for i := range resources {
 		ref, err := url.Parse(resources[i].Href)
@@ -829,31 +829,37 @@ func ComponentUID(data, component string) (string, error) {
 	seen := false
 	inMaster := false
 	override := false
+	pending := ""
+	pendingSeen := false
 	for _, line := range lines {
 		if line.name == "BEGIN" && strings.EqualFold(line.value, component) && line.depth == depth-1 {
 			inMaster = true
 			override = false
+			pending = ""
+			pendingSeen = false
 			continue
 		}
 		if !inMaster {
 			continue
 		}
 		if line.name == "END" && line.depth == depth && strings.EqualFold(line.value, component) {
+			if !override && pendingSeen {
+				if seen && pending != uid {
+					return "", output.Validation("ambiguous_resource_uid", "resource contains multiple UIDs; provide a raw replacement payload", nil)
+				}
+				uid = pending
+				seen = true
+			}
 			inMaster = false
 			continue
 		}
 		if line.depth == depth && line.name == "RECURRENCE-ID" {
 			override = true
 		}
-		if override || line.depth != depth || line.name != "UID" {
-			continue
+		if line.depth == depth && line.name == "UID" {
+			pending = unescapeText(line.value)
+			pendingSeen = true
 		}
-		value := unescapeText(line.value)
-		if seen && value != uid {
-			return "", output.Validation("ambiguous_resource_uid", "resource contains multiple UIDs; provide a raw replacement payload", nil)
-		}
-		uid = value
-		seen = true
 	}
 	if !seen || strings.TrimSpace(uid) == "" {
 		return "", output.Validation("missing_resource_uid", "existing resource has no UID; provide a raw replacement payload", nil)

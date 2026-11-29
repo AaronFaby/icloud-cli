@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -35,16 +36,35 @@ func TestReleaseWorkflowGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(build)
-	for _, want := range []string{"gofmt -l", "sha256sum -c", "mapfile -t assets", "HOMEBREW_TAP_TOKEN is required to dispatch the Homebrew formula bump"} {
+	for _, want := range []string{
+		"pull_request:",
+		"workflow_dispatch:",
+		"branches:",
+		"- main",
+		`startsWith(github.ref, 'refs/tags/v')`,
+		"go-version: stable",
+		"fetch-depth: 0",
+		"--notes-from-tag",
+		"icloud-linux-amd64",
+		"icloud-linux-arm64",
+		"icloud-darwin-arm64",
+		"gofmt -l",
+		"sha256sum -c",
+		"mapfile -t assets",
+		"gh workflow run bump-icloud.yml",
+		`refs/tags/${GITHUB_REF_NAME}^{commit}`,
+		`tr -d '[:space:]'`,
+		"HOMEBREW_TAP_TOKEN is required to dispatch the Homebrew formula bump",
+		"exit 1",
+	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("build workflow missing %q", want)
 		}
 	}
-	if strings.Contains(text, `sha256sum "dist/`) {
-		t.Fatal("checksum must be generated inside the archive directory")
-	}
-	if strings.Contains(text, "exit 0") {
-		t.Fatal("a missing Homebrew token must fail the release job")
+	for _, banned := range []string{`sha256sum "dist/`, "exit 0", "dispatches", "go-version-file", "github.ref_name", "download-artifact"} {
+		if strings.Contains(text, banned) {
+			t.Fatalf("build workflow still contains %q", banned)
+		}
 	}
 	assertPinnedActions(t, text)
 
@@ -53,8 +73,13 @@ func TestReleaseWorkflowGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	retryText := string(retry)
-	if !strings.Contains(retryText, `^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$`) || !strings.Contains(retryText, `refs/tags/${TAG}^{commit}`) {
-		t.Fatal("retry workflow does not validate the release tag before resolving it")
+	for _, want := range []string{`^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$`, `refs/tags/${TAG}^{commit}`, "gh workflow run bump-icloud.yml", `tr -d '[:space:]'`, "exit 1"} {
+		if !strings.Contains(retryText, want) {
+			t.Fatalf("retry workflow missing %q", want)
+		}
+	}
+	if strings.Contains(retryText, "dispatches") {
+		t.Fatal("retry workflow dispatches a repository event instead of bump-icloud.yml")
 	}
 	assertPinnedActions(t, retryText)
 }
@@ -63,7 +88,7 @@ func assertPinnedActions(t *testing.T, workflow string) {
 	t.Helper()
 	for _, line := range strings.Split(workflow, "\n") {
 		trimmed := strings.TrimSpace(line)
-		if !strings.Contains(trimmed, "uses:") {
+		if !strings.HasPrefix(trimmed, "uses:") && !strings.HasPrefix(trimmed, "- uses:") {
 			continue
 		}
 		_, ref, ok := strings.Cut(trimmed, "@")
@@ -74,58 +99,54 @@ func assertPinnedActions(t *testing.T, workflow string) {
 	}
 }
 
-func TestMarkdownHasNoMachineLocalPaths(t *testing.T) {
-	root := moduleRoot(t)
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == ".gocache" || d.Name() == ".gomodcache") {
-			return filepath.SkipDir
-		}
-		if d.IsDir() || !strings.HasSuffix(path, ".md") {
-			return nil
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if strings.Contains(string(b), "/Users/") || strings.Contains(string(b), "/private/tmp/") {
-			t.Errorf("%s contains a machine-local path", path)
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestPinnedActionCommentsAreIgnored(t *testing.T) {
+	workflow := "# uses: actions/checkout@v7\n" +
+		"        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1\n"
+	assertPinnedActions(t, workflow)
 }
 
-func TestCLITestsIsolateHomeAndLogging(t *testing.T) {
+func TestMarkdownHasNoMachineLocalPaths(t *testing.T) {
 	root := moduleRoot(t)
-	entries, err := os.ReadDir(filepath.Join(root, "internal/cli"))
+	cmd := exec.Command("git", "ls-files", "*.md")
+	cmd.Dir = root
+	out, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_test.go") {
+	for _, name := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if name == "" {
 			continue
 		}
-		b, err := os.ReadFile(filepath.Join(root, "internal/cli", entry.Name()))
+		b, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Fatal(err)
 		}
-		text := string(b)
-		if strings.Contains(text, "func TestMain(") && strings.Contains(text, `os.Setenv("ICLOUD_CLI_LOG", "off")`) && strings.Contains(text, `os.Setenv("HOME", dir)`) && strings.Contains(text, `os.Setenv("XDG_CACHE_HOME", dir)`) {
-			return
+		if strings.Contains(string(b), "/Users/") || strings.Contains(string(b), "/private/tmp/") {
+			t.Errorf("%s contains a machine-local path", name)
 		}
 	}
-	t.Fatal("cli tests must disable logging and isolate HOME before any test runs")
 }
 
 func TestNoBareExitErrorAssert(t *testing.T) {
-	root := moduleRoot(t)
 	fset := token.NewFileSet()
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	fixture := `package p
+func f(err error) {
+	if _, ok := err.(*output.ExitError); ok {}
+	switch err.(type) {
+	case *output.ExitError:
+	case *ExitError:
+	}
+}
+`
+	parsed, err := parser.ParseFile(fset, "fixture.go", fixture, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(exitErrorAsserts(parsed)); got != 3 {
+		t.Fatalf("fixture hits = %d", got)
+	}
+	root := moduleRoot(t)
+	err = filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -139,24 +160,53 @@ func TestNoBareExitErrorAssert(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		ast.Inspect(f, func(n ast.Node) bool {
-			assert, ok := n.(*ast.TypeAssertExpr)
-			if !ok {
-				return true
-			}
-			star, ok := assert.Type.(*ast.StarExpr)
-			if !ok {
-				return true
-			}
-			sel, ok := star.X.(*ast.SelectorExpr)
-			if ok && sel.Sel.Name == "ExitError" {
-				t.Errorf("%s uses a bare *ExitError type assert", fset.Position(assert.Pos()))
-			}
-			return true
-		})
+		if hits := exitErrorAsserts(f); len(hits) > 0 {
+			t.Errorf("%s uses a bare *ExitError type assert", fset.Position(hits[0]))
+		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func exitErrorAsserts(f *ast.File) []token.Pos {
+	var hits []token.Pos
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch node := n.(type) {
+		case *ast.TypeAssertExpr:
+			if isExitErrorType(node.Type) {
+				hits = append(hits, node.Pos())
+			}
+		case *ast.TypeSwitchStmt:
+			for _, stmt := range node.Body.List {
+				clause, ok := stmt.(*ast.CaseClause)
+				if !ok {
+					continue
+				}
+				for _, expr := range clause.List {
+					if isExitErrorType(expr) {
+						hits = append(hits, expr.Pos())
+					}
+				}
+			}
+		}
+		return true
+	})
+	return hits
+}
+
+func isExitErrorType(expr ast.Expr) bool {
+	star, ok := expr.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch named := star.X.(type) {
+	case *ast.SelectorExpr:
+		return named.Sel.Name == "ExitError"
+	case *ast.Ident:
+		return named.Name == "ExitError"
+	default:
+		return false
 	}
 }

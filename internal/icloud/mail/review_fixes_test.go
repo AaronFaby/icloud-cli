@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	netmail "net/mail"
 	"strings"
 	"testing"
 	"time"
@@ -123,7 +124,7 @@ func TestHTMLFetchDoesNotCopyRawBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if msg.Raw != raw || !strings.Contains(msg.HTML, "hello") || strings.Contains(msg.Body, "Subject:") || strings.Contains(msg.Body, "late") {
+	if msg.Raw != raw || msg.Body != "" || !strings.Contains(msg.HTML, "hello") {
 		t.Fatalf("raw=%q body=%q html=%q", msg.Raw, msg.Body, msg.HTML)
 	}
 }
@@ -175,5 +176,218 @@ func TestFolderNamesAreRedactedInLogs(t *testing.T) {
 	}
 	if strings.Contains(buf.String(), "private-folder-marker") {
 		t.Fatalf("log leaked folder: %s", buf.String())
+	}
+}
+
+func TestPollPageBudgetStopsBeforeNextChunk(t *testing.T) {
+	previous := maxPollPageBytes
+	maxPollPageBytes = 1
+	t.Cleanup(func() { maxPollPageBytes = previous })
+	search := "* SEARCH"
+	for i := 1; i <= 101; i++ {
+		search += fmt.Sprintf(" %d", i)
+	}
+	header := "Subject: hi\r\n\r\n"
+	lines := []string{
+		"* OK [UIDVALIDITY 4] stable",
+		"* OK [UIDNEXT 102] next",
+		"A0001 OK selected",
+		search,
+		"A0001 OK search",
+		fmt.Sprintf("* 1 FETCH (UID 1 FLAGS () RFC822.SIZE 1 BODY[HEADER] {%d}", len(header)),
+		header + ")",
+		"A0001 OK fetch",
+	}
+	client, commands := newScriptedIMAPClient(t, lines)
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	_, err := client.PollMessages("user@example.com", PollOptions{Limit: 101})
+	var exit *output.ExitError
+	if !errors.As(err, &exit) || exit.Err.Code != "poll_page_limit" {
+		t.Fatalf("poll error = %#v", err)
+	}
+	_ = client.conn.Close()
+	fetches := 0
+	for cmd := range commands {
+		fields := strings.Fields(cmd)
+		if len(fields) > 2 && strings.EqualFold(fields[1], "UID") && strings.EqualFold(fields[2], "FETCH") {
+			fetches++
+		}
+	}
+	if fetches != 1 {
+		t.Fatalf("UID FETCH commands = %d", fetches)
+	}
+}
+
+func TestSplitFetchKeepsFlagsAndFullBody(t *testing.T) {
+	raw := "Subject: full\r\n\r\nbody"
+	header := "Subject: header-only\r\n\r\n"
+	lines := []string{
+		"A0001 OK selected",
+		fmt.Sprintf("* 1 FETCH (UID 5 FLAGS (\\Seen) BODY[] {%d}", len(raw)),
+		raw + ")",
+		fmt.Sprintf("* 1 FETCH (UID 5 BODY[HEADER] {%d}", len(header)),
+		header + ")",
+		"A0001 OK fetch",
+	}
+	client, _ := newScriptedIMAPClient(t, lines)
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	msg, err := client.FetchMessageWithOptions("INBOX", "5", FetchOptions{IncludeRaw: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Raw != raw || len(msg.Flags) != 1 || msg.Flags[0] != `\Seen` {
+		t.Fatalf("raw=%q flags=%#v", msg.Raw, msg.Flags)
+	}
+}
+
+func TestFetchContinuationKeepsTaggedOKFlags(t *testing.T) {
+	raw := "Subject: keep\r\n\r\n"
+	msg := parseFetch("INBOX", "5", imapResponse{
+		Lines: []string{
+			`* 1 FETCH (UID 5 BODY[HEADER] {` + fmt.Sprint(len(raw)) + `}`,
+			`A999 OK FLAGS (\Seen))`,
+			`A0001 OK`,
+		},
+		Literals: []string{raw},
+	}, FetchOptions{})
+	if msg.Subject != "keep" || len(msg.Flags) != 1 || msg.Flags[0] != `\Seen` {
+		t.Fatalf("message = %#v", msg)
+	}
+}
+
+func TestDeleteFailureIsNotOK(t *testing.T) {
+	client, _ := newScriptedIMAPClient(t, []string{
+		`* LIST (\Trash) "/" Trash`,
+		"A0001 OK list",
+		"A0001 OK selected",
+		"A0001 NO move",
+		"A0001 NO copy",
+	})
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	result, err := client.Delete("INBOX", "1", "Trash", false, false)
+	if err == nil || result.OK {
+		t.Fatalf("result=%#v err=%v", result, err)
+	}
+}
+
+func TestRepeatedDeleteListsTrashOnce(t *testing.T) {
+	client, commands := newScriptedIMAPClient(t, []string{
+		`* LIST (\Trash) "/" Trash`,
+		"A0001 OK list",
+		"A0001 OK selected",
+		"A0001 OK move",
+		"A0001 OK move",
+	})
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.Delete("INBOX", "1", "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Delete("INBOX", "2", "", false, false); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.conn.Close()
+	lists := 0
+	for cmd := range commands {
+		if strings.Contains(strings.ToUpper(cmd), " LIST ") {
+			lists++
+		}
+	}
+	if lists != 1 {
+		t.Fatalf("LIST commands = %d", lists)
+	}
+}
+
+func TestLiteralFailureClearsSelectedMailbox(t *testing.T) {
+	client, commands := newScriptedIMAPClient(t, []string{
+		"A0001 OK selected",
+		"* SEARCH 1",
+		"A0001 OK search",
+		"A0001 NO rejected",
+		"A0001 OK selected",
+		"* SEARCH 2",
+		"A0001 OK search",
+	})
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	if _, err := client.Search("INBOX", "ALL"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.commandLiteral("APPEND INBOX {%d}", []byte("x"), 1); err == nil {
+		t.Fatal("rejected literal succeeded")
+	}
+	if _, err := client.Search("INBOX", "ALL"); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.conn.Close()
+	selects := 0
+	for cmd := range commands {
+		fields := strings.Fields(cmd)
+		if len(fields) > 1 && strings.EqualFold(fields[1], "SELECT") {
+			selects++
+		}
+	}
+	if selects != 2 {
+		t.Fatalf("SELECT commands = %d", selects)
+	}
+}
+
+func TestRenameClearsSelectedMailbox(t *testing.T) {
+	client, commands := newScriptedIMAPClient(t, []string{
+		"A0001 OK renamed",
+		"A0001 OK selected",
+		"* SEARCH",
+		"A0001 OK search",
+	})
+	defer client.conn.Close()
+	_ = client.conn.SetDeadline(time.Now().Add(2 * time.Second))
+	client.selected = "INBOX"
+	if err := client.RenameFolder("INBOX", "Archive"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Search("INBOX", "ALL"); err != nil {
+		t.Fatal(err)
+	}
+	_ = client.conn.Close()
+	var got []string
+	for cmd := range commands {
+		got = append(got, cmd)
+	}
+	if len(got) < 2 || !strings.Contains(got[0], "RENAME") || !strings.Contains(strings.ToUpper(got[1]), "SELECT") {
+		t.Fatalf("commands = %#v", got)
+	}
+}
+
+func TestFoldedHeadersRoundTrip(t *testing.T) {
+	subject := "Hi, " + strings.TrimRight(strings.Repeat("word ", 220), " ")
+	raw, err := buildMessage(SendRequest{
+		From:    "sender@example.com",
+		To:      []string{`"Alice  Bob" <alice@example.com>`, "bob@example.com"},
+		Subject: subject,
+		Headers: map[string]string{"X-Note": "a  b"},
+		Text:    "body",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := netmail.ReadMessage(strings.NewReader(string(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msg.Header.Get("Subject") != subject || msg.Header.Get("X-Note") != "a  b" {
+		t.Fatalf("subject=%q note=%q", msg.Header.Get("Subject"), msg.Header.Get("X-Note"))
+	}
+	addrs, err := msg.Header.AddressList("To")
+	if err != nil || len(addrs) != 2 || addrs[0].Name != "Alice  Bob" {
+		t.Fatalf("to=%v err=%v", addrs, err)
+	}
+	header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	for _, line := range strings.Split(header, "\r\n") {
+		if len(line) > 998 {
+			t.Fatalf("header line is %d octets", len(line))
+		}
 	}
 }

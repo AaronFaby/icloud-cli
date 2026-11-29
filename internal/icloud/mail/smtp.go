@@ -429,53 +429,50 @@ func writeFoldedHeader(b *bytes.Buffer, name, value string) error {
 	if len(name)+1 > 998 {
 		return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
 	}
-	parts := headerFoldParts(value)
-	if len(parts) == 0 {
-		parts = []string{""}
+	if len(name)+2+len(value) <= 998 {
+		b.WriteString(name + ": " + value + "\r\n")
+		return nil
 	}
-	line := name + ": "
-	for i, part := range parts {
-		sep := ""
-		if i > 0 {
-			sep = " "
-		}
-		if len(line)+len(sep)+len(part) > 998 {
-			if len(part) > 997 {
-				return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
-			}
-			if i == 0 {
-				b.WriteString(name + ":")
-			} else {
-				b.WriteString(strings.TrimRight(line, " "))
-			}
+	rest := value
+	prefix := name + ": "
+	for {
+		if len(prefix)+len(rest) <= 998 {
+			b.WriteString(prefix)
+			b.WriteString(rest)
 			b.WriteString("\r\n")
-			line = " " + part
-			continue
+			return nil
 		}
-		line += sep + part
+		cut := foldCut(rest, 998-len(prefix))
+		if cut <= 0 {
+			return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
+		}
+		b.WriteString(prefix)
+		b.WriteString(rest[:cut])
+		b.WriteString("\r\n")
+		rest = rest[cut:]
+		prefix = ""
 	}
-	if len(line) > 998 {
-		return output.Validation("header_too_long", "encoded mail header exceeds the 998-octet line limit", nil)
-	}
-	b.WriteString(line)
-	b.WriteString("\r\n")
-	return nil
 }
 
-func headerFoldParts(value string) []string {
-	if strings.Contains(value, ", ") {
-		raw := strings.Split(value, ", ")
-		out := make([]string, len(raw))
-		for i, part := range raw {
-			if i < len(raw)-1 {
-				out[i] = part + ","
-			} else {
-				out[i] = part
+// foldCut returns the index of whitespace that starts the next physical line.
+// Breaks inside quoted strings are ignored so display names stay intact.
+func foldCut(rest string, room int) int {
+	if room > len(rest) {
+		room = len(rest)
+	}
+	quoted := false
+	best := -1
+	for i := 0; i < room; i++ {
+		switch rest[i] {
+		case '"':
+			quoted = !quoted
+		case ' ', '\t':
+			if !quoted {
+				best = i
 			}
 		}
-		return out
 	}
-	return strings.Fields(value)
+	return best
 }
 
 func encodeHeader(value string) string {

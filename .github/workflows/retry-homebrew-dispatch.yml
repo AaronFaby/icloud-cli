@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to dispatch
+        description: Release tag to send to the Homebrew tap
         required: true
         type: string
 
@@ -13,21 +13,23 @@ permissions:
 
 jobs:
   dispatch:
+    name: Dispatch Homebrew tap bump
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Dispatch Homebrew formula bump
+      - name: Dispatch Homebrew tap bump
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          if [ -z "${GH_TOKEN}" ]; then
-            echo "HOMEBREW_TAP_TOKEN is required" >&2
+          GH_TOKEN="$(printf '%s' "$GH_TOKEN" | tr -d '[:space:]')"
+          if [ -z "$GH_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is empty" >&2
             exit 1
           fi
           if ! [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
@@ -35,10 +37,9 @@ jobs:
             exit 1
           fi
           revision="$(git rev-parse --verify "refs/tags/${TAG}^{commit}")"
-          gh api --method POST \
-            -H "Accept: application/vnd.github+json" \
-            "/repos/AaronFaby/homebrew-tap/dispatches" \
-            -f "event_type=icloud-cli-release" \
-            -f "client_payload[tag]=${TAG}" \
-            -f "client_payload[repository]=${GITHUB_REPOSITORY}" \
-            -f "client_payload[revision]=${revision}"
+          echo "Dispatching $TAG at $revision"
+          gh workflow run bump-icloud.yml \
+            --repo AaronFaby/homebrew-tap \
+            --ref main \
+            -f tag="$TAG" \
+            -f revision="$revision"

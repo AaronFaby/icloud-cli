@@ -204,6 +204,7 @@ func (c *IMAPClient) RenameFolder(folder, name string) error {
 		logging.Error("imap_rename_folder_failed", "error", err.Error())
 		return output.Remote("imap_rename_folder_failed", "failed to rename mail folder", err.Error())
 	}
+	c.selected = ""
 	logging.Info("imap_folder_renamed")
 	return nil
 }
@@ -217,6 +218,7 @@ func (c *IMAPClient) DeleteFolder(folder string) error {
 		logging.Error("imap_delete_folder_failed", "error", err.Error())
 		return output.Remote("imap_delete_folder_failed", "failed to delete mail folder", err.Error())
 	}
+	c.selected = ""
 	logging.Info("imap_folder_deleted")
 	return nil
 }
@@ -250,7 +252,7 @@ func (c *IMAPClient) ListMessagesWithOptions(opts MessageListOptions) ([]Message
 	for i := range ids {
 		ordered[i] = ids[len(ids)-1-i]
 	}
-	msgs, _, err := c.fetchByUID(folder, ordered, FetchOptions{RawHeaders: opts.RawHeaders}, true)
+	msgs, _, err := c.fetchByUID(folder, ordered, FetchOptions{RawHeaders: opts.RawHeaders}, true, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -330,7 +332,7 @@ func (c *IMAPClient) FetchMessageWithOptions(folder, id string, opts FetchOption
 		return Message{}, err
 	}
 	folder = defaultFolder(folder)
-	msgs, _, err := c.fetchByUID(folder, []string{id}, opts, true)
+	msgs, _, err := c.fetchByUID(folder, []string{id}, opts, true, 0)
 	if err != nil {
 		return Message{}, err
 	}
@@ -522,7 +524,7 @@ func (c *IMAPClient) trashFolder(requested string) string {
 
 // fetchByUID selects the mailbox once and fetches headers or bodies in chunks.
 // strict reports a missing UID as message_not_found. The byte count is the sum of returned literals.
-func (c *IMAPClient) fetchByUID(folder string, ids []string, opts FetchOptions, strict bool) (map[string]Message, int, error) {
+func (c *IMAPClient) fetchByUID(folder string, ids []string, opts FetchOptions, strict bool, budget int) (map[string]Message, int, error) {
 	out := map[string]Message{}
 	if len(ids) == 0 {
 		return out, 0, nil
@@ -550,21 +552,22 @@ func (c *IMAPClient) fetchByUID(folder string, ids []string, opts FetchOptions, 
 			logging.Error("imap_fetch_failed", "folder", folder, "count", len(part), "include_raw", opts.IncludeRaw, "error", err.Error())
 			return nil, pageBytes, output.Remote("imap_fetch_failed", "failed to fetch mail message", err.Error())
 		}
-		for _, literal := range resp.Literals {
-			pageBytes += len(literal)
-		}
 		tag := fmt.Sprintf("A%04d", c.tag)
-		for _, group := range fetchGroups(resp, tag) {
+		merged, order := mergeFetchGroups(fetchGroups(resp, tag))
+		for _, id := range order {
+			group := merged[id]
 			attrs := fetchAttributes(group.Lines)
-			id := attrs["UID"]
-			if _, full := attrs["BODY[]"]; !full {
-				if _, header := attrs["BODY[HEADER]"]; id == "" || !header {
-					continue
-				}
-			}
-			if id == "" {
+			if !fetchHasRequestedBody(attrs, opts) {
 				continue
 			}
+			added := 0
+			for _, literal := range group.Literals {
+				added += len(literal)
+			}
+			if budget > 0 && pageBytes+added > budget {
+				return nil, pageBytes + added, output.Remote("poll_page_limit", "poll header page exceeds 32 MiB; retry with a smaller limit", nil)
+			}
+			pageBytes += added
 			msg, err := completeMessage(parseFetch(folder, id, group, opts), bodyLiteral(group), opts)
 			if err != nil {
 				return nil, pageBytes, err
@@ -673,23 +676,27 @@ func (c *IMAPClient) commandLiteral(format string, literal []byte, args ...any) 
 	}
 	c.tag++
 	tag := fmt.Sprintf("A%04d", c.tag)
+	fail := func(resp imapResponse, err error) (imapResponse, error) {
+		c.selected = ""
+		return resp, err
+	}
 	if _, err := fmt.Fprintf(c.w, "%s %s\r\n", tag, line); err != nil {
-		return imapResponse{}, err
+		return fail(imapResponse{}, err)
 	}
 	if err := c.w.Flush(); err != nil {
-		return imapResponse{}, err
+		return fail(imapResponse{}, err)
 	}
 	pendingBytes, pendingLines := 0, 0
 	for {
 		continuation, err := c.readIMAPLine()
 		if err != nil {
-			return imapResponse{}, err
+			return fail(imapResponse{}, err)
 		}
 		pendingBytes += len(continuation)
 		pendingLines++
 		if pendingBytes > maxIMAPResponseBytes || pendingLines > maxIMAPResponseLines {
 			_ = c.Close()
-			return imapResponse{}, fmt.Errorf("IMAP continuation response exceeds size limit")
+			return fail(imapResponse{}, fmt.Errorf("IMAP continuation response exceeds size limit"))
 		}
 		if strings.HasPrefix(continuation, "+") {
 			break
@@ -697,30 +704,30 @@ func (c *IMAPClient) commandLiteral(format string, literal []byte, args ...any) 
 		if strings.HasPrefix(continuation, "* ") && !strings.HasPrefix(strings.ToUpper(continuation), "* BYE") {
 			continue
 		}
-		return imapResponse{}, fmt.Errorf("IMAP literal rejected by server")
+		return fail(imapResponse{}, fmt.Errorf("IMAP literal rejected by server"))
 	}
 	if _, err := c.w.Write(literal); err != nil {
-		return imapResponse{}, err
+		return fail(imapResponse{}, err)
 	}
 	if _, err := c.w.WriteString("\r\n"); err != nil {
-		return imapResponse{}, err
+		return fail(imapResponse{}, err)
 	}
 	if err := c.w.Flush(); err != nil {
-		return imapResponse{}, err
+		return fail(imapResponse{}, err)
 	}
 	resp, err := c.readUntilTag(tag)
 	if err != nil {
 		logging.Error("imap_literal_command_failed", "command", imapCommandName(line), "error", err.Error())
-		return resp, err
+		return fail(resp, err)
 	}
 	if len(resp.Lines) == 0 {
 		logging.Error("imap_literal_command_empty_response", "command", imapCommandName(line))
-		return resp, fmt.Errorf("empty IMAP response")
+		return fail(resp, fmt.Errorf("empty IMAP response"))
 	}
 	last := resp.Lines[len(resp.Lines)-1]
 	if fields := strings.Fields(last); len(fields) < 2 || fields[0] != tag || !strings.EqualFold(fields[1], "OK") {
 		logging.Warn("imap_literal_command_rejected", "command", imapCommandName(line), "line_count", len(resp.Lines), "literal_count", len(resp.Literals))
-		return resp, fmt.Errorf("IMAP %s rejected by server", imapCommandName(line))
+		return fail(resp, fmt.Errorf("IMAP %s rejected by server", imapCommandName(line)))
 	}
 	logging.Info("imap_literal_command_ok", "command", imapCommandName(line), "line_count", len(resp.Lines), "literal_count", len(resp.Literals), "literal_bytes", len(literal))
 	return resp, nil
@@ -1114,26 +1121,46 @@ func fetchAttributeGroups(lines []string) []map[string]string {
 }
 
 func isTaggedCompletion(fields []string, tag string) bool {
-	if len(fields) < 2 {
+	if tag == "" || len(fields) < 2 || fields[0] != tag {
 		return false
 	}
 	switch strings.ToUpper(fields[1]) {
 	case "OK", "NO", "BAD":
+		return true
 	default:
 		return false
 	}
-	if tag != "" {
-		return fields[0] == tag
-	}
-	if len(fields[0]) < 2 || fields[0][0] != 'A' {
-		return false
-	}
-	for _, r := range fields[0][1:] {
-		if r < '0' || r > '9' {
-			return false
+}
+
+func mergeFetchGroups(groups []imapResponse) (map[string]imapResponse, []string) {
+	merged := map[string]imapResponse{}
+	var order []string
+	for _, group := range groups {
+		id := fetchAttributes(group.Lines)["UID"]
+		if id == "" {
+			continue
 		}
+		current, ok := merged[id]
+		if !ok {
+			merged[id] = group
+			order = append(order, id)
+			continue
+		}
+		current.Lines = append(current.Lines, group.Lines...)
+		current.Literals = append(current.Literals, group.Literals...)
+		current.LiteralAttrs = append(current.LiteralAttrs, group.LiteralAttrs...)
+		merged[id] = current
 	}
-	return true
+	return merged, order
+}
+
+func fetchHasRequestedBody(attrs map[string]string, opts FetchOptions) bool {
+	_, full := attrs["BODY[]"]
+	_, header := attrs["BODY[HEADER]"]
+	if wantsFullMessage(opts) {
+		return full
+	}
+	return full || header
 }
 
 // fetchGroups splits a FETCH response into one group per untagged FETCH.

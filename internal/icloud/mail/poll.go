@@ -37,6 +37,9 @@ type pollCursor struct {
 
 var uidStatePattern = regexp.MustCompile(`(?i)^(?:\*|[A-Za-z0-9]+) OK \[(UIDVALIDITY|UIDNEXT) ([0-9]+)\]`)
 
+// maxPollPageBytes is the fetched-header budget for one poll page.
+var maxPollPageBytes = maxMessageBytes
+
 // PollMessages returns ascending UIDs from a fixed UIDNEXT snapshot. An empty
 // cursor starts with existing mail. A completed cursor starts a new snapshot.
 func (c *IMAPClient) PollMessages(account string, opts PollOptions) (PollResult, error) {
@@ -137,12 +140,9 @@ func (c *IMAPClient) PollMessages(account string, opts PollOptions) (PollResult,
 		for i, uid := range ids {
 			idStrings[i] = strconv.FormatUint(uid, 10)
 		}
-		msgs, pageBytes, e := c.fetchByUID(folder, idStrings, FetchOptions{RawHeaders: opts.RawHeaders}, false)
+		msgs, _, e := c.fetchByUID(folder, idStrings, FetchOptions{RawHeaders: opts.RawHeaders}, false, maxPollPageBytes)
 		if e != nil {
 			return PollResult{}, pollRemote(e, "imap_fetch_failed", "failed to fetch mail message")
-		}
-		if pageBytes > maxMessageBytes {
-			return PollResult{}, output.Remote("poll_page_limit", "poll header page exceeds 32 MiB; retry with a smaller limit", nil)
 		}
 		for _, uid := range ids {
 			id := strconv.FormatUint(uid, 10)

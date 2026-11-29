@@ -86,3 +86,69 @@ func TestMalformedContactSearchIsRemote(t *testing.T) {
 		t.Fatalf("search error = %#v", err)
 	}
 }
+
+func TestPatchRejectsLossyMixedAndFoldedTimes(t *testing.T) {
+	timed := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:stable\r\nDTSTART:20260907T170000Z\r\nDTEND:20260907T180000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := patchContent(timed, "VEVENT", patchJSON(`{"end":"2026-09-07T18:00:00.5Z"}`)); err == nil {
+		t.Fatal("accepted fractional seconds")
+	}
+	if _, err := patchContent(timed, "VEVENT", patchJSON(`{"end":"9999-12-31T23:00:00-02:00"}`)); err == nil {
+		t.Fatal("accepted a UTC year outside 1..9999")
+	}
+	mixed := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:stable\r\nDTSTART:20260907T170000Z\r\nDTEND;VALUE=DATE:20260908\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := patchContent(mixed, "VEVENT", patchJSON(`{"start":"2026-09-07T18:00:00Z"}`)); err == nil {
+		t.Fatal("accepted mixed VALUE=DATE and timed endpoints")
+	}
+	fold := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:fold\r\nDTSTART:20261101T070000Z\r\nDTEND;TZID=America/Los_Angeles:20261101T013000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if _, err := patchContent(fold, "VEVENT", patchJSON(`{"start":"2026-11-01T10:00:00Z"}`)); err == nil {
+		t.Fatal("accepted a start after every instant of an ambiguous end")
+	}
+	updated, err := patchContent(fold, "VEVENT", patchJSON(`{"start":"2026-11-01T08:00:00Z"}`))
+	if err != nil || !strings.Contains(updated, "DTSTART:20261101T080000Z") || !strings.Contains(updated, "DTEND;TZID=America/Los_Angeles:20261101T013000") {
+		t.Fatalf("earlier start = %s %v", updated, err)
+	}
+}
+
+func TestComponentUIDIgnoresDetachedInstance(t *testing.T) {
+	both := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:master\r\nDTSTART:20260907T170000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:other\r\nRECURRENCE-ID:20260908T170000Z\r\nDTSTART:20260908T170000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	uid, err := ComponentUID(both, "VEVENT")
+	if err != nil || uid != "master" {
+		t.Fatalf("uid=%q err=%v", uid, err)
+	}
+	only := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:other\r\nRECURRENCE-ID:20260908T170000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	_, err = ComponentUID(only, "VEVENT")
+	var exit *output.ExitError
+	if !errors.As(err, &exit) || exit.Err.Code != "missing_resource_uid" {
+		t.Fatalf("detached-only error = %#v", err)
+	}
+}
+
+func TestDAVParseAndTransportKeepOperationCodes(t *testing.T) {
+	client := New(CalendarBase, config.Config{AppleID: "user", AppPassword: "secret"})
+	step := 0
+	client.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		step++
+		body := `<multistatus xmlns="DAV:"><response><href>/discovery/</href><propstat><prop><current-user-principal><href>/principal/</href></current-user-principal></prop></propstat></response></multistatus>`
+		if step == 2 {
+			body = `<multistatus xmlns="DAV:"><response><href>/principal/</href><propstat><prop><calendar-home-set><href>/calendars/</href></calendar-home-set></prop></propstat></response></multistatus>`
+		}
+		if step >= 3 {
+			body = "not-xml"
+		}
+		return &http.Response{StatusCode: 207, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
+	})
+	_, err := client.ListCalendars(context.Background())
+	var exit *output.ExitError
+	if !errors.As(err, &exit) || exit.Err.Code != "caldav_list_failed" {
+		t.Fatalf("list error = %#v", err)
+	}
+
+	searcher := New(ContactsBase, config.Config{AppleID: "user", AppPassword: "secret"})
+	searcher.HTTP.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		return nil, context.DeadlineExceeded
+	})
+	_, err = searcher.SearchContacts(context.Background(), "https://contacts.icloud.com/123/books/card/", ContactSearch{Query: "Ada"})
+	if !errors.As(err, &exit) || exit.Err.Code != "carddav_search_failed" {
+		t.Fatalf("search transport error = %#v", err)
+	}
+}

@@ -339,45 +339,50 @@ func patchContent(data, component string, patch map[string]json.RawMessage) (str
 			if z {
 				zone = text("time_zone")
 			}
-			resolve := func(present bool, name, input string) (time.Time, bool, error) {
+			resolve := func(present bool, name, input string) (time.Time, time.Time, bool, error) {
 				if present {
 					t, err := parseEndpoint(input, all, zone)
 					if errors.Is(err, errAmbiguousTime) {
-						return time.Time{}, false, invalidEventTime()
+						return time.Time{}, time.Time{}, false, invalidEventTime()
 					}
-					return t, err == nil, err
+					return t, t, err == nil, err
 				}
 				if len(props[name]) != 1 {
-					return time.Time{}, false, output.Validation("patch_time_pair", "existing event time cannot be resolved; provide both start and end", nil)
+					return time.Time{}, time.Time{}, false, output.Validation("patch_time_pair", "existing event time cannot be resolved; provide both start and end", nil)
 				}
-				t, err := storedEndpointTime(props[name][0])
-				if errors.Is(err, errAmbiguousTime) {
-					return time.Time{}, false, nil
+				line := props[name][0]
+				if strings.EqualFold(parameter(line.head, "VALUE"), "DATE") != all {
+					return time.Time{}, time.Time{}, false, invalidEventTime()
 				}
-				return t, err == nil, err
+				t, err := storedEndpointTime(line)
+				var ambiguous *ambiguousTimeError
+				if errors.As(err, &ambiguous) {
+					return ambiguous.earliest, ambiguous.latest, true, nil
+				}
+				return t, t, err == nil, err
 			}
-			startTime, startKnown, err := resolve(a, "DTSTART", text("start"))
+			startEarliest, startLatest, startKnown, err := resolve(a, "DTSTART", text("start"))
 			if err != nil {
 				return "", err
 			}
-			endTime, endKnown, err := resolve(b, "DTEND", text("end"))
+			endEarliest, _, endKnown, err := resolve(b, "DTEND", text("end"))
 			if err != nil {
 				return "", err
 			}
-			if startKnown && endKnown && !endTime.After(startTime) {
+			if startKnown && endKnown && !endEarliest.After(startLatest) {
 				return "", invalidEventTime()
 			}
 			if a {
 				if !startKnown {
 					return "", invalidEventTime()
 				}
-				changes["DTSTART"] = []string{formatEndpoint("DTSTART", startTime, all)}
+				changes["DTSTART"] = []string{formatEndpoint("DTSTART", startEarliest, all)}
 			}
 			if b {
 				if !endKnown {
 					return "", invalidEventTime()
 				}
-				changes["DTEND"] = []string{formatEndpoint("DTEND", endTime, all)}
+				changes["DTEND"] = []string{formatEndpoint("DTEND", endEarliest, all)}
 				changes["DURATION"] = nil
 			}
 		}

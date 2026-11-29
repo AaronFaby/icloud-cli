@@ -2,6 +2,7 @@ package webdav
 
 import (
 	"errors"
+	"sort"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -12,6 +13,15 @@ import (
 // errAmbiguousTime means a stored local time falls in a DST fold.
 // An untouched endpoint may keep that value; a value the user supplied may not.
 var errAmbiguousTime = errors.New("ambiguous event time")
+
+type ambiguousTimeError struct {
+	earliest time.Time
+	latest   time.Time
+}
+
+func (e *ambiguousTimeError) Error() string { return errAmbiguousTime.Error() }
+
+func (e *ambiguousTimeError) Is(target error) bool { return target == errAmbiguousTime }
 
 func invalidEventTime() error {
 	return output.Validation("invalid_event_time", "use ordered dates for all-day events, or RFC3339 times; local times require an IANA time_zone and must be unambiguous", nil)
@@ -28,9 +38,6 @@ func EventTimes(start, end string, allDay bool, zone string) ([]string, error) {
 		return nil, invalidEventTime()
 	}
 	if !b.After(a) {
-		return nil, invalidEventTime()
-	}
-	if !allDay && (a.Nanosecond() != 0 || b.Nanosecond() != 0 || a.UTC().Year() < 1 || a.UTC().Year() > 9999 || b.UTC().Year() < 1 || b.UTC().Year() > 9999) {
 		return nil, invalidEventTime()
 	}
 	return []string{formatEndpoint("DTSTART", a, allDay), formatEndpoint("DTEND", b, allDay)}, nil
@@ -65,11 +72,11 @@ func parseEndpoint(s string, allDay bool, zone string) (time.Time, error) {
 				return time.Time{}, invalidEventTime()
 			}
 		}
-		return t, nil
+		return validateInstant(t)
 	}
 	if loc == nil {
 		if t, err := time.Parse("20060102T150405Z", s); err == nil {
-			return t, nil
+			return validateInstant(t)
 		}
 		return time.Time{}, invalidEventTime()
 	}
@@ -96,10 +103,18 @@ func parseEndpoint(s string, allDay bool, zone string) (time.Time, error) {
 	if len(found) == 0 {
 		return time.Time{}, invalidEventTime()
 	}
+	sort.Slice(found, func(i, j int) bool { return found[i].Before(found[j]) })
 	if len(found) != 1 {
-		return time.Time{}, errAmbiguousTime
+		return time.Time{}, &ambiguousTimeError{earliest: found[0], latest: found[len(found)-1]}
 	}
-	return found[0], nil
+	return validateInstant(found[0])
+}
+
+func validateInstant(t time.Time) (time.Time, error) {
+	if t.Nanosecond() != 0 || t.UTC().Year() < 1 || t.UTC().Year() > 9999 {
+		return time.Time{}, invalidEventTime()
+	}
+	return t, nil
 }
 
 func formatEndpoint(name string, t time.Time, allDay bool) string {

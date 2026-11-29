@@ -70,6 +70,7 @@ func TestMailMutationsValidateBeforeNetwork(t *testing.T) {
 		{[]string{"mail", "messages", "list", "--limit", "0"}, output.ExitValidation, "invalid_limit"},
 		{[]string{"mail", "messages", "list", "--limit", "-1"}, output.ExitValidation, "invalid_limit"},
 		{[]string{"mail", "batch", "delete", "--input-json", `{"dryrun":true,"ids":["1"]}`}, output.ExitValidation, "invalid_input_json"},
+		{[]string{"mail", "batch", "delete", "--input-json", `{"dry_run":true,"ids":["1","2"]}`}, output.ExitOK, ""},
 	}
 	for _, tc := range cases {
 		var stdout bytes.Buffer
