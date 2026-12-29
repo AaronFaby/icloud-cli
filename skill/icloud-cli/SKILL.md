@@ -9,14 +9,12 @@ Use this skill when working with this repository's `icloud` Go CLI.
 
 ## Project Purpose
 
-This CLI is designed for agentic and scripted iCloud automation, not as a general desktop mail/calendar/contact client. Preserve these product constraints when changing behavior or docs:
+This CLI is designed for agents and scripts that automate iCloud Mail, Calendar, and Contacts.
 
 - Keep commands noninteractive, JSON-first, and predictable for tool-calling loops.
 - Prefer environment-driven configuration so the binary works cleanly in containers, CI jobs, and ephemeral agent sandboxes.
-- Use documented protocols only unless the user explicitly approves private iCloud API work.
 - Keep the supply-chain surface small. The module uses Go's `golang.org/x/net` for HTML parsing and charset reading, with `golang.org/x/text` for decoding. Any further dependency needs a clear payoff and should be called out in review.
 - Keep stdout reserved for command JSON. Diagnostics and logs must go to stderr or the configured log file.
-- Mail fetches are header-only unless content is requested with `--raw`, `--body text|html`, or `--attachments`; `--body text` prefers useful plain text and falls back to HTML-derived text when the plain part is missing or only a tiny stub. Retrieve attachment bytes with `messages attachment get` and expect base64 JSON.
 
 ## Core Rules
 
@@ -28,7 +26,7 @@ This CLI is designed for agentic and scripted iCloud automation, not as a genera
 
 ## Credentials
 
-Credential precedence is environment first, then config file:
+The CLI reads credentials from the environment first, then the config file. The default path is `$HOME/.config/icloud-cli/config.json`. Set `ICLOUD_CONFIG` to choose a different default or pass `--config` for one command. Config input must be a regular file no larger than 64 KiB.
 
 ```sh
 export ICLOUD_APPLE_ID="name@example.com"
@@ -36,13 +34,13 @@ export ICLOUD_APP_PASSWORD="app-specific-password"
 export ICLOUD_CONFIG="/optional/path/config.json"
 ```
 
-Config-file storage is opt-in and plaintext. With credentials already injected into the environment:
+Config-file storage is opt-in and plaintext. Run `icloud auth save` only when the user asks to save credentials. It reads the credential environment variables when the corresponding flags are omitted. Prefer environment injection through a secret manager or CI. Explicit credential flags can expose values in process arguments.
 
 ```sh
 icloud auth save
 ```
 
-Prefer secret-manager or CI environment injection; avoid literal secrets in shell history. `auth save` uses the credential environment variables when its corresponding flags are omitted. Explicit credential flags remain supported but can expose values through process arguments. Use `icloud auth check` to require credentials and `icloud auth doctor` for redacted diagnostics.
+Use `icloud auth check` to verify credentials are configured and `icloud auth doctor` to inspect redacted configuration and service endpoints. Both checks are offline. Use a read-only service command to verify live authentication.
 
 ## Logging
 
@@ -65,7 +63,7 @@ icloud log status
 
 Logs may include command lifecycle, timings, remote status codes, resource counts, message IDs, and mutation results. Do not log app passwords, auth headers, SMTP auth payloads, Apple ID values, message bodies, raw RFC822 messages, vCards, iCalendar payloads, mail subjects, event summaries, or contact names.
 
-## Build And Test
+## Build and Test
 
 Use Go 1.26 or newer, preferably a current patched release. In this workspace, keep Go's build cache inside the repo:
 
@@ -82,15 +80,16 @@ Install the released CLI with Homebrew:
 brew install AaronFaby/tap/icloud
 ```
 
-The Homebrew formula lives in `AaronFaby/homebrew-tap` and builds from tagged source releases. Tags matching `v*` publish binary assets from this repo; future tag releases can dispatch the tap workflow to open a formula bump pull request.
+The Homebrew formula in `AaronFaby/homebrew-tap` builds from tagged releases and updates separately. Use v1.2.0 or newer for `mail messages watch`, `calendar agenda`, and `mail batch move --fail-on-error`. Check `icloud services list` and command help for installed capabilities.
 
-For local smoke checks that do not contact iCloud:
+These smoke checks run offline. The missing-credentials example assumes the config file is absent.
 
 ```sh
-ICLOUD_CLI_LOG_FILE=/tmp/icloud-cli-smoke.log /tmp/icloud-cli services list
-ICLOUD_CLI_LOG_FILE=/tmp/icloud-cli-smoke.log /tmp/icloud-cli log status
-ICLOUD_CONFIG=/tmp/icloud-cli-missing.json /tmp/icloud-cli auth check
-/tmp/icloud-cli notes list
+ICLOUD_CLI_LOG=off /tmp/icloud-cli services list
+ICLOUD_CLI_LOG=off /tmp/icloud-cli log status
+env -u ICLOUD_APPLE_ID -u ICLOUD_APP_PASSWORD ICLOUD_CLI_LOG=off \
+  /tmp/icloud-cli auth check --config /tmp/icloud-cli-missing.json
+ICLOUD_CLI_LOG=off /tmp/icloud-cli notes list
 ```
 
 Expected exit codes:
@@ -104,7 +103,7 @@ Expected exit codes:
 
 ## Common Operations
 
-Always pass JSON input via `--input-json`, `@file`, or stdin for create/update/patch/send actions.
+For commands that take a JSON body, pass `--input-json '{...}'`, `--input-json @file`, or pipe the JSON to stdin. JSON input is capped at 48 MiB. Use a regular file for `@file`.
 
 Mail:
 
@@ -137,13 +136,13 @@ Mail behavior notes:
 - Drafts retain Bcc recipients. SMTP message headers and Sent copies omit Bcc.
 - Send, reply, reply-all, and forward accept an `attachments` array: each entry uses `path` (regular file) or `content_base64`, plus optional `filename` and `content_type`. Forward alone accepts `include_attachments:true` to copy source files; default false. Previews expose filename/type/size, not paths or content. Quotes remain plain text. Limits: 100 attachments, 20 MiB decoded total, 32 MiB encoded message.
 - Zero-byte files are valid path attachments.
-- Poll returns `messages`, `next_cursor`, and `has_more`. Save the next cursor only after processing a successful page; retries may repeat messages. Default first poll includes existing mail; `--start-now` checkpoints after current mail and cannot combine with `--cursor`. Drain `has_more` pages, then reuse the completed cursor for future arrivals. Cursors bind to account/folder/UIDVALIDITY; `mailbox_reset` requires explicit restart. Poll does not mark read or report flag/deletion changes. Page limits: 1–1,000 messages (default100), 32 MiB fetched headers.
+- Poll returns `messages`, `next_cursor`, and `has_more`. Save `next_cursor` after processing a successful page. Reusing an older cursor can replay messages. The first poll includes existing mail. Use `--start-now` without a cursor to checkpoint after current mail. Drain `has_more` pages, then reuse the completed cursor for future arrivals. Cursors bind to the account, folder, and UIDVALIDITY. Restart explicitly if you get `mailbox_reset`. Poll preserves read status and reports arrivals only. Each page allows 1–1,000 messages (default 100) and 32 MiB of fetched headers.
 - Poll skips messages deleted during the page. Missing headers for a message that still exists cause `incomplete_fetch` without returning a new cursor.
-- Watch runs until interrupted. It starts with new arrivals unless given a poll or watch cursor. It uses IMAP IDLE with polling fallback and reconnects after transient disconnects. Process each JSON line's `data.message` before saving `data.next_cursor`. Use `poll --start-now` to persist a starting checkpoint before the first arrival.
+- Watch starts at the first successful mailbox checkpoint unless given a poll or watch cursor. It uses IMAP IDLE when available, falls back to polling every 30 seconds, and reconnects after transient disconnects. Process each JSON line's `data.message` before saving `data.next_cursor`. Use `poll --start-now` to save a cursor before starting watch. Stop with Ctrl-C. A terminal service error produces one final JSON line with `ok:false` and a nonzero exit code.
 - `messages get` is header-only unless `--raw`, `--body text|html`, or `--attachments` is passed; `--body text` may use HTML-derived text when the plain part is missing or only a tiny stub. `messages attachment get --attachment <id>` returns one attachment as `content_base64`.
 - Delete moves to the detected `\Trash` mailbox by default; permanent delete requires `--permanent`.
-- Mail batches report `succeeded`, `failed`, and per-item `results`. With `--fail-on-error`, item failures return exit 4 and place those fields under `error.detail`. Review results before retrying any part of a batch. Dry-run counts reflect validated previews.
-- Message summary headers are decoded by default; `messages list --raw-headers` preserves raw subject/from/to/date fields.
+- Mail batches report `succeeded`, `failed`, and per-item `results`. With `--fail-on-error`, item failures return exit 4 and place those fields under `error.detail`. Review results before retrying any part of a batch. Set `"dry_run":true` in the batch JSON to preview. Single-message mutations use the `--dry-run` flag. Preview counts reflect validated inputs.
+- Message summary headers are decoded by default. Use `--raw-headers` to include original subject, from, to, and date fields alongside the decoded values.
 - `--since` has calendar-day precision. Unicode is supported in plain-text searches and `--from`; raw IMAP criteria must be ASCII and must not include an IMAP literal (`{n}` or `{n+}`).
 - `messages get` includes parsed IMAP flags when the server returns them.
 - `--json` is accepted on every command as a no-op because JSON output is already the default.
@@ -163,7 +162,7 @@ icloud calendar events patch --calendar /calendar/href/ --id /calendar/href/even
 icloud calendar events delete --calendar /calendar/href/ --id /calendar/href/event.ics
 ```
 
-Agenda returns a chronological array across calendars, including expanded occurrences. Choose today (default) or `--days` (1–366 including today). The IANA time zone defaults to the system zone. Timed events use RFC3339 offsets and all-day events have exclusive date-only ends. Unexpanded recurrence rules or missing event data cause an error. Request fewer days if the combined agenda exceeds 100,000 events or 32 MiB of field values.
+Agenda returns events that overlap the local date range in `data`, sorted by start time. Choose `--today` (default) or `--days` (1–366 including today). `--time-zone` accepts an IANA name and defaults to the system zone. Timed events use RFC3339 offsets and all-day events have exclusive date-only ends. Agenda expands occurrences through CalDAV and skips cancelled events. Unexpanded recurrence rules or missing event data cause an error. Request fewer days if the combined agenda exceeds 100,000 events or 32 MiB of field values.
 
 Contacts:
 
@@ -184,11 +183,11 @@ Calendar/contact creates reject an existing resource. Updates require a target I
 
 Prefer `patch` for selected fields: omitted properties stay unchanged, `null` clears optional values, unknown keys fail, and required names/times cannot be cleared. Patches require verified strong ETags and reject concurrent changes. Untargeted recurrence, alarms, and custom properties remain verbatim. Contact email/phone arrays replace all corresponding properties. A single event endpoint can change if the other stored endpoint is resolvable; changing `all_day` or `time_zone` requires both endpoints. Temporal patches of recurring events are rejected; metadata patches remain supported.
 
-Event creation accepts `all_day:true` with date-only `start`/exclusive `end`, or local wall times with `time_zone` such as `America/Los_Angeles`. Timed creates and changed patch endpoints serialize UTC; omitted endpoints remain verbatim. Embedded timezone data supports containers. DST gaps/folds require valid explicit-offset input; supplied offsets must agree with the named zone. All-day events cannot specify a timezone. Timed inputs require whole seconds and UTC years 1–9999.
+Event creation accepts `all_day:true` with a date-only `start` and an exclusive date-only `end`. For timed events, supply RFC3339 timestamps or local times with an IANA `time_zone` such as `America/Los_Angeles`. Nonexistent local times are rejected. Resolve an ambiguous local time with an explicit RFC3339 offset that agrees with the named zone. Timed creates and changed patch endpoints serialize as UTC. Omitted endpoints remain verbatim. Time zone data is embedded for containers. All-day events cannot specify a time zone. Timed inputs require whole seconds and UTC years 1–9999.
 
 To convert a timed event to an all-day event, set `all_day:true` with date-only endpoints. Omit `time_zone` to drop the inherited zone.
 
-Contact search requires exactly one of `--query`, `--name`, `--email`, `--phone`, or `--organization`, using server-side case-insensitive substring matching. Results include normalized `contact` fields and the original vCard. Limit defaults to100, range1–1,000. DAV GET/XML responses are capped at32MiB.
+Contact search requires exactly one of `--query`, `--name`, `--email`, `--phone`, or `--organization`, using server-side case-insensitive substring matching. Results include normalized `contact` fields and the original vCard. `--limit` accepts 1–1,000 results and defaults to 100. DAV GET and XML responses are capped at 32 MiB.
 
 Deletes verify individual-resource metadata and require a strong ETag before issuing a conditional DELETE. Collection targets, wrong-service types, unverifiable metadata, and DELETE redirects are rejected. Mail parsing streams multipart bodies and enforces 32 MiB messages/literals, 16 MIME nesting levels, 1,000 MIME entities, and a shared 128 MiB decoded-read budget; oversized or overly complex input returns an error.
 
@@ -198,5 +197,5 @@ HTML is checked before tree construction: decoded and sanitized HTML must fit 4 
 
 - `mail messages delete` moves to Trash by default.
 - Permanent mail deletion requires `--permanent`; use `--dry-run` before destructive automation.
-- For live smoke tests, create disposable records, verify create/read/update/delete, then verify cleanup.
+- For read-only live smoke tests, try `mail messages poll --start-now`, `calendar agenda --today`, or `contacts books list`. For live write tests, use disposable records and verify cleanup in the same run.
 - Unsupported services such as iCloud Drive, Notes, Reminders, and Photos should return structured unsupported-service JSON until a private-API strategy is explicitly chosen.
