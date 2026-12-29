@@ -140,11 +140,7 @@ func TestFoldedReferencesStayWithinLineLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := buildMessage(prepared.Request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	header, _, _ := strings.Cut(string(raw), "\r\n\r\n")
+	header, _, _ := strings.Cut(string(prepared.message), "\r\n\r\n")
 	for _, line := range strings.Split(header, "\r\n") {
 		if len(line) > 998 {
 			t.Fatalf("header line is %d octets", len(line))

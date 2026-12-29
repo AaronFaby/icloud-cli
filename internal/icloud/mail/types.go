@@ -76,6 +76,7 @@ type SendAttachment struct {
 	ContentBase64 string `json:"content_base64,omitempty"`
 	Filename      string `json:"filename,omitempty"`
 	ContentType   string `json:"content_type,omitempty"`
+	fromMessage   bool
 }
 
 type AttachmentPreview struct {
@@ -121,7 +122,8 @@ type PreparedResponse struct {
 	Headers          map[string]string   `json:"headers,omitempty"`
 	IntendedSentCopy bool                `json:"intended_sent_copy"`
 	SourceFlag       string              `json:"source_flag,omitempty"`
-	Request          SendRequest         `json:"-"`
+	message          []byte
+	draft            bool
 }
 
 type BatchRequest struct {

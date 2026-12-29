@@ -3,6 +3,7 @@ package mail
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/aaronfaby/icloud-cli/internal/config"
+	"github.com/aaronfaby/icloud-cli/internal/output"
 )
 
 func TestOutgoingAttachmentsAndForwardPrivacy(t *testing.T) {
@@ -37,7 +39,11 @@ func TestOutgoingAttachmentsAndForwardPrivacy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prepared.Request.Attachments) != 1 || len(prepared.Attachments) != 1 {
+	forwarded, err := parseMIME(string(prepared.message), "*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(forwarded.files) != 1 || len(prepared.Attachments) != 1 {
 		t.Fatal("missing forwarded attachment")
 	}
 	preview, _ := json.Marshal(prepared)
@@ -45,7 +51,7 @@ func TestOutgoingAttachmentsAndForwardPrivacy(t *testing.T) {
 		t.Fatal("preview leaks attachment content")
 	}
 	prepared, err = PrepareResponse(config.Config{AppleID: "me@example.com"}, source, ResponseForward, ResponseInput{To: []string{"other@example.com"}, Text: "forward"}, "send")
-	if err != nil || len(prepared.Request.Attachments) != 0 {
+	if err != nil || len(prepared.Attachments) != 0 {
 		t.Fatal("default must omit source files", err)
 	}
 }
@@ -76,9 +82,9 @@ func TestPollSnapshotPagingAndReset(t *testing.T) {
 	}
 	state[1] = "* OK [UIDNEXT 10] next"
 	lines = append([]string{}, state...)
-	lines = append(lines, "* SEARCH 3 7 9", "A0001 OK search", "* 2 FETCH (UID 7 BODY[HEADER] {17}", "Subject: last\r\n\r\n)", "A0001 OK fetch")
+	lines = append(lines, "* SEARCH 3 7 9", "A0001 OK search", "* 2 FETCH (UID 7 BODY[HEADER] {17}", "Subject: last\r\n\r\n)", "A0001 OK fetch", "* SEARCH", "A0001 OK recheck")
 	lines = append(lines, state...)
-	c2, _ := newScriptedIMAPClient(t, lines)
+	c2, recheckCommands := newScriptedIMAPClient(t, lines)
 	defer c2.conn.Close()
 	second, err := c2.PollMessages("me@example.com", PollOptions{Cursor: first.NextCursor, Limit: 10})
 	if err != nil {
@@ -87,6 +93,13 @@ func TestPollSnapshotPagingAndReset(t *testing.T) {
 	if second.HasMore || len(second.Messages) != 1 || second.Messages[0].ID != "7" {
 		t.Fatalf("%+v", second)
 	}
+	assertCommands(t, recheckCommands, []string{
+		`A0001 SELECT "INBOX"`,
+		"A0002 UID SEARCH UID 2:7",
+		"A0003 UID FETCH 3,7 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[HEADER])",
+		"A0004 UID SEARCH UID 3",
+		`A0005 SELECT "INBOX"`,
+	})
 	raw, _ := base64.RawURLEncoding.DecodeString(second.NextCursor)
 	var cursor pollCursor
 	json.Unmarshal(raw, &cursor)
@@ -136,6 +149,31 @@ func TestPollFetchFailureDoesNotAdvance(t *testing.T) {
 	result, err := c.PollMessages("me", PollOptions{})
 	if err == nil || result.NextCursor != "" {
 		t.Fatal("fetch failure advanced cursor")
+	}
+}
+
+func TestPollMissingHeadersDoNotAdvanceWithoutConfirmedExpunge(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		code  string
+	}{
+		{"uid still present", []string{"* SEARCH 1", "A0001 OK recheck"}, "incomplete_fetch"},
+		{"missing search result", []string{"A0001 OK recheck"}, "invalid_search"},
+		{"rejected recheck", []string{"A0001 NO failed"}, "imap_search_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := []string{"* OK [UIDVALIDITY 9] stable", "* OK [UIDNEXT 4] next", "A0001 OK selected"}
+			lines := append(state, "* SEARCH 1", "A0001 OK search", "A0001 OK fetch")
+			lines = append(lines, tc.lines...)
+			c, _ := newScriptedIMAPClient(t, append(lines, state...))
+			defer c.conn.Close()
+			result, err := c.PollMessages("me", PollOptions{})
+			var exit *output.ExitError
+			if !errors.As(err, &exit) || exit.Err.Code != tc.code || result.NextCursor != "" {
+				t.Fatalf("poll result = %+v, err = %v", result, err)
+			}
+		})
 	}
 }
 

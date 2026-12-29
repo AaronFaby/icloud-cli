@@ -26,7 +26,7 @@ func resolveAttachments(inputs []SendAttachment) ([]SendAttachment, []Attachment
 		if a.Path != "" && a.ContentBase64 != "" {
 			return nil, nil, output.Validation("invalid_attachment", "specify path or content_base64, not both", nil)
 		}
-		if a.Path == "" && a.ContentBase64 == "" {
+		if a.Path == "" && a.ContentBase64 == "" && !a.fromMessage {
 			return nil, nil, output.Validation("invalid_attachment", "attachment requires path or content_base64", nil)
 		}
 		var data []byte

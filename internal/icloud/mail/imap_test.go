@@ -4,16 +4,19 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"io"
-	netmail "net/mail"
-	"time"
-
 	"fmt"
-	"github.com/aaronfaby/icloud-cli/internal/output"
+	"io"
 	"net"
+	netmail "net/mail"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/aaronfaby/icloud-cli/internal/config"
+	"github.com/aaronfaby/icloud-cli/internal/output"
 )
 
 func TestChooseTrashFolderPrefersTrashFlag(t *testing.T) {
@@ -374,9 +377,26 @@ func TestResponseSourceFlagCommands(t *testing.T) {
 	assertCommands(t, commands, want)
 }
 
-func TestAppendDraftUsesDraftFlag(t *testing.T) {
+func TestAppendDraftPreservesBccAndEmptyAttachment(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "empty.txt")
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := PrepareResponse(config.Config{AppleID: "me@example.com"},
+		Message{MessageSummary: MessageSummary{From: "you@example.com", Subject: "draft"}},
+		ResponseReply, ResponseInput{Text: "body", BCC: []string{"private@example.com"}, Attachments: []SendAttachment{{Path: path}}}, "create_draft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prepared.Attachments) != 1 || prepared.Attachments[0].Size != 0 {
+		t.Fatalf("unexpected attachment preview: %+v", prepared.Attachments)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
 	server, clientConn := net.Pipe()
-	commands := make(chan string, 2)
+	commands := make(chan string, 3)
 	go func() {
 		defer close(commands)
 		defer server.Close()
@@ -401,6 +421,7 @@ func TestAppendDraftUsesDraftFlag(t *testing.T) {
 		if n, ok, _ := literalSize(line); ok {
 			buf := make([]byte, n+2)
 			_, _ = io.ReadFull(reader, buf)
+			commands <- string(buf[:n])
 		}
 		_, _ = server.Write([]byte(tag + " OK APPEND completed\r\n"))
 	}()
@@ -410,8 +431,11 @@ func TestAppendDraftUsesDraftFlag(t *testing.T) {
 		w:    bufio.NewWriter(clientConn),
 	}
 	defer client.conn.Close()
+	if err := client.conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
-	result, err := AppendDraft(client, SendRequest{From: "me@example.com", To: []string{"you@example.com"}, Subject: "draft", Text: "body"})
+	result, err := prepared.AppendDraft(client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,6 +448,24 @@ func TestAppendDraftUsesDraftFlag(t *testing.T) {
 	}
 	if !strings.Contains(got[1], `APPEND "Drafts" (\Draft)`) {
 		t.Fatalf("append command = %q", got[1])
+	}
+	raw := <-commands
+	msg, err := netmail.ReadMessage(strings.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bcc, err := msg.Header.AddressList("Bcc")
+	if err != nil || len(bcc) != 1 || bcc[0].Address != "private@example.com" {
+		t.Fatalf("draft Bcc = %v, %v", bcc, err)
+	}
+	files, err := parseMIME(raw, "*")
+	if err != nil || len(files.files) != 1 || files.files[0].Filename != "empty.txt" || files.files[0].Size != 0 {
+		t.Fatalf("draft attachments = %+v, %v", files.files, err)
+	}
+	forward, err := PrepareResponse(config.Config{AppleID: "me@example.com"}, Message{Raw: raw},
+		ResponseForward, ResponseInput{To: []string{"other@example.com"}, Text: "body", IncludeAttachments: true}, "send")
+	if err != nil || len(forward.Attachments) != 1 || forward.Attachments[0].Size != 0 {
+		t.Fatalf("forwarded zero-byte attachment = %+v, %v", forward.Attachments, err)
 	}
 }
 

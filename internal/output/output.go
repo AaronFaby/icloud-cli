@@ -66,6 +66,19 @@ func Write(w io.Writer, env Envelope) error {
 	return enc.Encode(env)
 }
 
+func WriteLine(w io.Writer, env Envelope) error {
+	line, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	line = append(line, '\n')
+	n, err := w.Write(line)
+	if err == nil && n != len(line) {
+		return io.ErrShortWrite
+	}
+	return err
+}
+
 func Success(w io.Writer, service, operation string, data any, warnings ...string) int {
 	if err := Write(w, Envelope{OK: true, Service: service, Operation: operation, Data: data, Warnings: cleanWarnings(warnings)}); err != nil {
 		return ExitUnexpected
@@ -74,6 +87,14 @@ func Success(w io.Writer, service, operation string, data any, warnings ...strin
 }
 
 func Failure(w io.Writer, service, operation string, err error) int {
+	return failure(w, service, operation, err, Write)
+}
+
+func FailureLine(w io.Writer, service, operation string, err error) int {
+	return failure(w, service, operation, err, WriteLine)
+}
+
+func failure(w io.Writer, service, operation string, err error, write func(io.Writer, Envelope) error) int {
 	exitCode := ExitUnexpected
 	outErr := Error{Code: "unexpected_error", Message: err.Error()}
 	var e *ExitError
@@ -81,7 +102,7 @@ func Failure(w io.Writer, service, operation string, err error) int {
 		exitCode = e.ExitCode
 		outErr = e.Err
 	}
-	if err := Write(w, Envelope{OK: false, Service: service, Operation: operation, Error: &outErr}); err != nil {
+	if err := write(w, Envelope{OK: false, Service: service, Operation: operation, Error: &outErr}); err != nil {
 		return ExitUnexpected
 	}
 	return exitCode

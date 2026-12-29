@@ -28,13 +28,15 @@ const (
 )
 
 type Resource struct {
-	Href          string         `json:"href"`
-	DisplayName   string         `json:"display_name,omitempty"`
-	ResourceTypes []string       `json:"resource_types,omitempty"`
-	ETag          string         `json:"etag,omitempty"`
-	Data          string         `json:"data,omitempty"`
-	Contact       *ContactFields `json:"contact,omitempty"`
-	propHrefs     map[string]string
+	Href             string         `json:"href"`
+	DisplayName      string         `json:"display_name,omitempty"`
+	ResourceTypes    []string       `json:"resource_types,omitempty"`
+	ETag             string         `json:"etag,omitempty"`
+	Data             string         `json:"data,omitempty"`
+	Contact          *ContactFields `json:"contact,omitempty"`
+	propHrefs        map[string]string
+	isCalendar       bool
+	noCalendarEvents bool
 }
 
 type Client struct {
@@ -52,11 +54,15 @@ func New(baseURL string, cfg config.Config) *Client {
 }
 
 func (c *Client) ListCalendars(ctx context.Context) ([]Resource, error) {
+	return c.listCalendars(ctx, "")
+}
+
+func (c *Client) listCalendars(ctx context.Context, required string) ([]Resource, error) {
 	homeURL, err := c.discoverHomeSet(ctx, ".well-known/caldav", currentUserPrincipalBody(), calendarHomeSetBody(), "calendar-home-set")
 	if err != nil {
 		return nil, wrapRemote("caldav_discovery_failed", "failed to discover iCloud calendar home", err)
 	}
-	resources, err := c.propfind(ctx, homeURL, calendarBody(), "1")
+	resources, err := c.xmlRequest(ctx, "PROPFIND", homeURL, calendarBody(), "1", required)
 	if err != nil {
 		return nil, wrapRemote("caldav_list_failed", "failed to list iCloud calendars", err)
 	}
@@ -84,7 +90,7 @@ func (c *Client) ListEvents(ctx context.Context, calendarHref, from, to string) 
 	if err != nil {
 		return nil, err
 	}
-	resources, err := c.report(ctx, c.resourceURL(calendarHref), calendarQueryBody(from, to), "1")
+	resources, err := c.report(ctx, c.resourceURL(calendarHref), calendarQueryBody(from, to, false), "1")
 	if err != nil {
 		return nil, wrapRemote("caldav_events_list_failed", "failed to list iCloud calendar events", err)
 	}
@@ -188,11 +194,11 @@ func (c *Client) DeleteContact(ctx context.Context, bookHref, id string) error {
 }
 
 func (c *Client) propfind(ctx context.Context, url string, body string, depth string) ([]Resource, error) {
-	return c.xmlRequest(ctx, "PROPFIND", url, body, depth)
+	return c.xmlRequest(ctx, "PROPFIND", url, body, depth, "")
 }
 
 func (c *Client) report(ctx context.Context, url string, body string, depth string) ([]Resource, error) {
-	return c.xmlRequest(ctx, "REPORT", url, body, depth)
+	return c.xmlRequest(ctx, "REPORT", url, body, depth, "")
 }
 
 func (c *Client) discoverHomeSet(ctx context.Context, wellKnownPath, principalBody, homeSetBody, homeSetName string) (string, error) {
@@ -222,7 +228,7 @@ func (c *Client) discoverHomeSet(ctx context.Context, wellKnownPath, principalBo
 	return c.resourceURL(homeHref), nil
 }
 
-func (c *Client) xmlRequest(ctx context.Context, method string, requestURL string, body string, depth string) ([]Resource, error) {
+func (c *Client) xmlRequest(ctx context.Context, method string, requestURL string, body string, depth string, required string) ([]Resource, error) {
 	start := time.Now()
 	req, err := http.NewRequestWithContext(ctx, method, requestURL, bytes.NewBufferString(body))
 	if err != nil {
@@ -254,7 +260,7 @@ func (c *Client) xmlRequest(ctx context.Context, method string, requestURL strin
 		logging.Error("webdav_response_read_failed", "method", method, "url", logging.SanitizedURL(requestURL), "error", err.Error())
 		return nil, err
 	}
-	resources, err := parseMultistatus(b)
+	resources, err := parseMultistatus(b, required)
 	if err != nil {
 		logging.Error("webdav_parse_failed", "method", method, "url", logging.SanitizedURL(requestURL), "response_bytes", len(b), "error", err.Error())
 		return nil, err
@@ -264,7 +270,13 @@ func (c *Client) xmlRequest(ctx context.Context, method string, requestURL strin
 		if err != nil {
 			return nil, output.Remote("invalid_webdav_href", "WebDAV response contains an invalid href", nil)
 		}
-		resources[i].Href = resp.Request.URL.ResolveReference(ref).String()
+		absolute := resp.Request.URL.ResolveReference(ref)
+		if required == "calendar-data" {
+			if err := c.ensureAllowedHost(absolute); err != nil {
+				return nil, err
+			}
+		}
+		resources[i].Href = absolute.String()
 		for name, href := range resources[i].propHrefs {
 			ref, err := url.Parse(href)
 			if err != nil {
@@ -452,15 +464,20 @@ type propstat struct {
 }
 
 type prop struct {
-	DisplayName          string       `xml:"displayname"`
-	ResourceType         resourceType `xml:"resourcetype"`
-	ETag                 string       `xml:"getetag"`
-	CalendarData         string       `xml:"calendar-data"`
-	AddressData          string       `xml:"address-data"`
-	CurrentUserPrincipal hrefProp     `xml:"current-user-principal"`
-	PrincipalURL         hrefProp     `xml:"principal-URL"`
-	CalendarHomeSet      hrefProp     `xml:"calendar-home-set"`
-	AddressBookHomeSet   hrefProp     `xml:"addressbook-home-set"`
+	DisplayName        string        `xml:"displayname"`
+	ResourceType       *resourceType `xml:"DAV: resourcetype"`
+	ETag               string        `xml:"getetag"`
+	CalendarData       string        `xml:"urn:ietf:params:xml:ns:caldav calendar-data"`
+	CalendarComponents struct {
+		Components []struct {
+			Name string `xml:"name,attr"`
+		} `xml:"urn:ietf:params:xml:ns:caldav comp"`
+	} `xml:"urn:ietf:params:xml:ns:caldav supported-calendar-component-set"`
+	AddressData          string   `xml:"address-data"`
+	CurrentUserPrincipal hrefProp `xml:"current-user-principal"`
+	PrincipalURL         hrefProp `xml:"principal-URL"`
+	CalendarHomeSet      hrefProp `xml:"calendar-home-set"`
+	AddressBookHomeSet   hrefProp `xml:"addressbook-home-set"`
 }
 
 type resourceType struct {
@@ -471,17 +488,25 @@ type hrefProp struct {
 	Href string `xml:"href"`
 }
 
-func parseMultistatus(b []byte) ([]Resource, error) {
+func parseMultistatus(b []byte, required string) ([]Resource, error) {
 	var ms multistatus
-	if err := xml.Unmarshal(b, &ms); err != nil {
+	decoder := xml.NewDecoder(bytes.NewReader(b))
+	if err := decoder.Decode(&ms); err != nil {
 		return nil, err
+	}
+	if required != "" && decoder.Decode(new(struct{})) != io.EOF {
+		return nil, incompleteDAVResponse()
 	}
 	out := make([]Resource, 0, len(ms.Responses))
 	for _, r := range ms.Responses {
 		if !successfulDAVStatus(r.Status) {
+			if required != "" {
+				return nil, incompleteDAVResponse()
+			}
 			continue
 		}
 		res := Resource{Href: r.Href}
+		hasType, hasCalendarData := false, false
 		for _, ps := range r.Propstat {
 			if !successfulDAVStatus(ps.Status) {
 				continue
@@ -494,23 +519,47 @@ func parseMultistatus(b []byte) ([]Resource, error) {
 			}
 			if ps.Prop.CalendarData != "" {
 				res.Data = ps.Prop.CalendarData
+				hasCalendarData = true
 			}
-			if ps.Prop.AddressData != "" {
+			if required != "calendar-data" && ps.Prop.AddressData != "" {
 				res.Data = ps.Prop.AddressData
+			}
+			if comps := ps.Prop.CalendarComponents.Components; len(comps) != 0 {
+				res.noCalendarEvents = true
+				for _, comp := range comps {
+					if strings.EqualFold(comp.Name, "VEVENT") {
+						res.noCalendarEvents = false
+						break
+					}
+				}
 			}
 			addPropHref(&res, "current-user-principal", ps.Prop.CurrentUserPrincipal.Href)
 			addPropHref(&res, "principal-URL", ps.Prop.PrincipalURL.Href)
 			addPropHref(&res, "calendar-home-set", ps.Prop.CalendarHomeSet.Href)
 			addPropHref(&res, "addressbook-home-set", ps.Prop.AddressBookHomeSet.Href)
-			for _, name := range ps.Prop.ResourceType.Any {
-				res.ResourceTypes = append(res.ResourceTypes, strings.TrimSpace(name.Local))
+			if ps.Prop.ResourceType != nil {
+				hasType = true
+				for _, name := range ps.Prop.ResourceType.Any {
+					res.ResourceTypes = append(res.ResourceTypes, strings.TrimSpace(name.Local))
+					if name.Space == "urn:ietf:params:xml:ns:caldav" && name.Local == "calendar" {
+						res.isCalendar = true
+					}
+				}
 			}
+		}
+		if required != "" && (strings.TrimSpace(res.Href) == "" ||
+			required == "resourcetype" && !hasType || required == "calendar-data" && !hasCalendarData) {
+			return nil, incompleteDAVResponse()
 		}
 		if res.Href != "" {
 			out = append(out, res)
 		}
 	}
 	return out, nil
+}
+
+func incompleteDAVResponse() error {
+	return output.Remote("incomplete_webdav_response", "WebDAV response omitted required resource data", nil)
 }
 
 func successfulDAVStatus(status string) bool {
@@ -749,8 +798,9 @@ func addressBookBody() string {
 </D:propfind>`
 }
 
-func calendarQueryBody(from, to string) string {
+func calendarQueryBody(from, to string, expand bool) string {
 	timeRange := ""
+	calendarData := "<C:calendar-data/>"
 	if from != "" || to != "" {
 		timeRange = `<C:time-range`
 		if from != "" {
@@ -761,11 +811,14 @@ func calendarQueryBody(from, to string) string {
 		}
 		timeRange += `/>`
 	}
+	if expand {
+		calendarData = `<C:calendar-data><C:expand start="` + escapeXMLAttr(from) + `" end="` + escapeXMLAttr(to) + `"/></C:calendar-data>`
+	}
 	return `<?xml version="1.0" encoding="utf-8"?>
 <C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
   <D:prop>
     <D:getetag/>
-    <C:calendar-data/>
+    ` + calendarData + `
   </D:prop>
   <C:filter>
     <C:comp-filter name="VCALENDAR">

@@ -38,6 +38,17 @@ func Send(cfg config.Config, req SendRequest) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	return sendMessage(cfg, req, msg)
+}
+
+func (p PreparedResponse) Send(cfg config.Config) (map[string]any, error) {
+	if p.draft || len(p.message) == 0 {
+		return nil, output.Validation("invalid_prepared_response", "response was not prepared for SMTP delivery", nil)
+	}
+	return sendMessage(cfg, SendRequest{From: p.From, To: p.To, CC: p.CC, BCC: p.BCC, Subject: p.Subject}, p.message)
+}
+
+func sendMessage(cfg config.Config, req SendRequest, msg []byte) (map[string]any, error) {
 	recipients := append(append([]string{}, req.To...), req.CC...)
 	recipients = append(recipients, req.BCC...)
 	logging.Info("smtp_send_start", "host", DefaultSMTPHost, "to_count", len(req.To), "cc_count", len(req.CC), "bcc_count", len(req.BCC), "message_bytes", len(msg))
@@ -85,10 +96,9 @@ func appendSentCopy(cfg config.Config, msg []byte) map[string]any {
 	return map[string]any{"ok": true, "folder": folder}
 }
 
-func AppendDraft(client *IMAPClient, req SendRequest) (map[string]any, error) {
-	msg, err := buildMessage(req)
-	if err != nil {
-		return nil, err
+func (p PreparedResponse) AppendDraft(client *IMAPClient) (map[string]any, error) {
+	if !p.draft || len(p.message) == 0 {
+		return nil, output.Validation("invalid_prepared_response", "response was not prepared as a draft", nil)
 	}
 	folders, err := client.ListFolders()
 	if err != nil {
@@ -96,11 +106,11 @@ func AppendDraft(client *IMAPClient, req SendRequest) (map[string]any, error) {
 		return nil, err
 	}
 	folder := chooseDraftFolder(folders, "")
-	if err := client.AppendMessage(folder, []string{`\Draft`}, time.Now(), msg); err != nil {
+	if err := client.AppendMessage(folder, []string{`\Draft`}, time.Now(), p.message); err != nil {
 		logging.Warn("draft_append_failed", "folder", folder)
 		return nil, err
 	}
-	logging.Info("draft_append_success", "folder", folder, "bytes", len(msg))
+	logging.Info("draft_append_success", "folder", folder, "bytes", len(p.message))
 	return map[string]any{"ok": true, "folder": folder}, nil
 }
 
@@ -260,14 +270,17 @@ func smtpCommandName(line string) string {
 }
 
 func buildMessage(req SendRequest) ([]byte, error) {
-	if len(req.Text)+len(req.HTML) > maxMessageBytes {
-		return nil, output.Validation("message_limit", "message body exceeds 32 MiB", nil)
-	}
 	attachments, _, err := resolveAttachments(req.Attachments)
 	if err != nil {
 		return nil, err
 	}
+	return serializeMessage(req, attachments, false)
+}
 
+func serializeMessage(req SendRequest, attachments []SendAttachment, draft bool) ([]byte, error) {
+	if len(req.Text)+len(req.HTML) > maxMessageBytes {
+		return nil, output.Validation("message_limit", "message body exceeds 32 MiB", nil)
+	}
 	from, err := addressHeader([]string{req.From})
 	if err != nil {
 		return nil, err
@@ -280,7 +293,8 @@ func buildMessage(req SendRequest) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := addressHeader(req.BCC); err != nil {
+	bcc, err := addressHeader(req.BCC)
+	if err != nil {
 		return nil, err
 	}
 	var b bytes.Buffer
@@ -293,6 +307,9 @@ func buildMessage(req SendRequest) ([]byte, error) {
 	}
 	if len(req.CC) > 0 {
 		headers["Cc"] = cc
+	}
+	if draft && len(req.BCC) > 0 {
+		headers["Bcc"] = bcc
 	}
 	for k, v := range req.Headers {
 		if !validHeaderName(k) {

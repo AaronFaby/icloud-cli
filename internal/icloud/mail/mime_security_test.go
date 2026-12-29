@@ -75,8 +75,11 @@ func TestMIMECharsetDecodingAndErrors(t *testing.T) {
 			}
 			source := Message{MessageSummary: MessageSummary{From: "sender@example.com"}, Raw: raw}
 			response, err := PrepareResponse(config.Config{AppleID: "me@example.com"}, source, ResponseReply, ResponseInput{Text: "Thanks"}, "send")
-			if err != nil || !strings.Contains(response.Request.Text, "> "+tc.want) {
-				t.Fatalf("response=%#v err=%v", response, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if body := preparedText(t, response); !strings.Contains(body, "> "+tc.want) {
+				t.Fatalf("response body = %q", body)
 			}
 		})
 	}
