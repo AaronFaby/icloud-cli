@@ -19,10 +19,11 @@ import (
 )
 
 type app struct {
-	args   []string
-	stdin  io.Reader
-	stdout io.Writer
-	stderr io.Writer
+	args          []string
+	stdin         io.Reader
+	stdout        io.Writer
+	stderr        io.Writer
+	watchMessages func(context.Context, config.Config, mail.PollOptions, func(mail.MessageSummary, string) error) error
 }
 
 type eventInput struct {
@@ -52,19 +53,34 @@ type contactInput struct {
 }
 
 func Run(args []string, stdin io.Reader, stdout io.Writer, stderr io.Writer) int {
-	logging.Configure(logging.LoadConfig(), stderr)
-	args = normalizeArgs(args)
-	a := app{args: args, stdin: stdin, stdout: stdout, stderr: stderr}
-	service, operation := classify(args)
+	return (app{args: args, stdin: stdin, stdout: stdout, stderr: stderr, watchMessages: mail.WatchMessages}).run()
+}
+
+func (a app) run() int {
+	logging.Configure(logging.LoadConfig(), a.stderr)
+	a.args = normalizeArgs(a.args)
+	service, operation := classify(a.args)
+	watch := len(a.args) >= 3 && a.args[0] == "mail" && a.args[1] == "messages" && a.args[2] == "watch"
 	start := time.Now()
-	logging.Info("command_start", "service", service, "operation", operation, "args", logging.SanitizedArgs(args))
+	logging.Info("command_start", "service", service, "operation", operation, "args", logging.SanitizedArgs(a.args))
 	data, err := a.dispatch()
 	if err != nil {
-		code := output.Failure(stdout, service, operation, err)
+		if errors.Is(err, errWatchOutput) {
+			logging.Error("command_output_failed", "service", service, "operation", operation, "exit_code", output.ExitUnexpected)
+			return output.ExitUnexpected
+		}
+		failure := output.Failure
+		if watch {
+			failure = output.FailureLine
+		}
+		code := failure(a.stdout, service, operation, err)
 		logFailure(code, service, operation, start, err)
 		return code
 	}
-	code := output.Success(stdout, service, operation, data)
+	code := output.ExitOK
+	if !watch || data != nil {
+		code = output.Success(a.stdout, service, operation, data)
+	}
 	if code != output.ExitOK {
 		logging.Error("command_output_failed", "service", service, "operation", operation, "exit_code", code)
 		return code
@@ -120,13 +136,13 @@ func groupHelp(args []string) map[string]any {
 	case "mail folders":
 		commands = "list create rename delete"
 	case "mail messages":
-		commands = "list poll get attachment search send reply reply-all forward move copy delete archive flag unflag mark-read mark-unread"
+		commands = "list poll watch get attachment search send reply reply-all forward move copy delete archive flag unflag mark-read mark-unread"
 	case "mail messages attachment":
 		commands = "get"
 	case "mail batch":
 		commands = "move copy delete flag unflag mark-read mark-unread"
 	case "calendar":
-		commands = "calendars events"
+		commands = "calendars events agenda"
 	case "calendar calendars", "contacts books":
 		commands = "list"
 	case "calendar events":
@@ -316,6 +332,8 @@ func (a app) mailFolders(args []string) (any, error) {
 
 func (a app) mailMessages(args []string) (any, error) {
 	switch args[0] {
+	case "watch":
+		return a.mailWatch(args[1:])
 	case "poll":
 		fs := newFlagSet("mail messages poll")
 		configPath := fs.String("config", "", "config path")
@@ -523,7 +541,7 @@ func (a app) mailMessageResponse(args []string) (any, error) {
 		return prepared, nil
 	}
 	if *draft {
-		draftResult, err := mail.AppendDraft(client, prepared.Request)
+		draftResult, err := prepared.AppendDraft(client)
 		if err != nil {
 			return nil, err
 		}
@@ -540,7 +558,7 @@ func (a app) mailMessageResponse(args []string) (any, error) {
 			"draft":         draftResult,
 		}, nil
 	}
-	sendResult, err := mail.Send(cfg, prepared.Request)
+	sendResult, err := prepared.Send(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -624,6 +642,7 @@ func (a app) mailBatch(args []string) (any, error) {
 	fs := newFlagSet("mail batch " + op)
 	configPath := fs.String("config", "", "config path")
 	inputJSON := fs.String("input-json", "", "JSON request or @path")
+	failOnError := fs.Bool("fail-on-error", false, "exit with an error if any item fails")
 	if help, err := parseFlags(fs, args[1:]); help != nil || err != nil {
 		return help, err
 	}
@@ -646,19 +665,18 @@ func (a app) mailBatch(args []string) (any, error) {
 		ids[i] = validated
 	}
 	req.IDs = ids
+	results := make([]mail.MutationResult, 0, len(req.IDs))
 	if req.DryRun {
-		results := make([]mail.MutationResult, 0, len(req.IDs))
 		for _, id := range req.IDs {
 			results = append(results, mail.MutationResult{ID: id, OK: true, Warning: dryRunWarning(op, req.Permanent)})
 		}
-		return map[string]any{"folder": req.Folder, "operation": op, "results": results}, nil
+		return mailBatchResult(req.Folder, op, results, *failOnError)
 	}
 	client, err := a.imapClient(*configPath)
 	if err != nil {
 		return nil, err
 	}
 	defer client.Close()
-	results := make([]mail.MutationResult, 0, len(req.IDs))
 	for _, id := range req.IDs {
 		result := mail.MutationResult{ID: id, OK: true}
 		switch op {
@@ -686,10 +704,30 @@ func (a app) mailBatch(args []string) (any, error) {
 		}
 		results = append(results, result)
 	}
-	return map[string]any{"folder": req.Folder, "operation": op, "results": results}, nil
+	return mailBatchResult(req.Folder, op, results, *failOnError)
+}
+
+func mailBatchResult(folder, op string, results []mail.MutationResult, failOnError bool) (any, error) {
+	failed := 0
+	for _, result := range results {
+		if !result.OK {
+			failed++
+		}
+	}
+	data := map[string]any{
+		"folder": folder, "operation": op, "results": results,
+		"succeeded": len(results) - failed, "failed": failed,
+	}
+	if failOnError && failed > 0 {
+		return nil, output.Remote("mail_batch_failed", "one or more batch items failed", data)
+	}
+	return data, nil
 }
 
 func (a app) calendar(args []string) (any, error) {
+	if len(args) > 0 && args[0] == "agenda" {
+		return a.calendarAgenda(args[1:])
+	}
 	if len(args) < 2 {
 		return nil, output.Validation("missing_calendar_command", "calendar command group and operation are required", nil)
 	}
@@ -1048,7 +1086,7 @@ func classify(args []string) (string, string) {
 			break
 		}
 		switch arg {
-		case "check", "save", "doctor", "list", "capabilities", "status", "folders", "messages", "batch", "calendars", "events", "books", "contacts", "attachment", "get", "create", "update", "patch", "poll", "delete", "rename", "search", "send", "reply", "reply-all", "forward", "move", "copy", "archive", "flag", "unflag", "mark-read", "mark-unread":
+		case "check", "save", "doctor", "list", "capabilities", "status", "folders", "messages", "batch", "calendars", "events", "agenda", "books", "contacts", "attachment", "get", "create", "update", "patch", "poll", "watch", "delete", "rename", "search", "send", "reply", "reply-all", "forward", "move", "copy", "archive", "flag", "unflag", "mark-read", "mark-unread":
 			parts = append(parts, arg)
 		default:
 			return service, "unknown"
@@ -1086,7 +1124,7 @@ func normalizeArgs(args []string) []string {
 		out = append(out, arg)
 		if strings.HasPrefix(arg, "-") && !hasValue {
 			switch name {
-			case "h", "help", "unread", "flagged", "raw-headers", "raw", "attachments", "dry-run", "draft", "permanent", "start-now":
+			case "h", "help", "unread", "flagged", "raw-headers", "raw", "attachments", "dry-run", "draft", "permanent", "start-now", "fail-on-error", "today":
 			default:
 				valueNext = true
 			}
@@ -1287,6 +1325,8 @@ func usage() map[string]any {
 			"icloud log status",
 			"icloud mail folders list",
 			"icloud mail messages list --folder INBOX --limit 10",
+			"icloud mail messages watch --folder INBOX --format jsonl",
+			"icloud calendar agenda --today",
 			`icloud mail batch move --input-json '{"folder":"INBOX","ids":["123"],"to_folder":"Archive"}'`,
 		},
 	}

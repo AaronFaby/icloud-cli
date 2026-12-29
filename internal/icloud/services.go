@@ -16,7 +16,7 @@ func Capabilities() []ServiceCapability {
 			Protocol: "IMAP/SMTP",
 			Operations: []string{
 				"folders:list", "folders:create", "folders:rename", "folders:delete",
-				"messages:list", "messages:poll", "messages:get", "messages:search", "messages:send",
+				"messages:list", "messages:poll", "messages:watch", "messages:get", "messages:search", "messages:send",
 				"messages:attachment:get",
 				"messages:reply", "messages:reply-all", "messages:forward",
 				"messages:move", "messages:copy", "messages:delete", "messages:archive",
@@ -28,7 +28,7 @@ func Capabilities() []ServiceCapability {
 			Service:    "calendar",
 			Status:     "supported",
 			Protocol:   "CalDAV",
-			Operations: []string{"calendars:list", "events:list", "events:create", "events:update", "events:patch", "events:delete"},
+			Operations: []string{"calendars:list", "events:list", "events:create", "events:update", "events:patch", "events:delete", "agenda"},
 		},
 		{
 			Service:    "contacts",

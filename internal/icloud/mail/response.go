@@ -75,15 +75,16 @@ func PrepareResponse(cfg config.Config, source Message, kind ResponseKind, input
 			return PreparedResponse{}, output.Remote("invalid_mime", "could not decode source attachments", err.Error())
 		}
 		for _, a := range parsed.files {
-			req.Attachments = append(req.Attachments, SendAttachment{Filename: a.Filename, ContentType: a.ContentType, ContentBase64: a.ContentBase64})
+			req.Attachments = append(req.Attachments, SendAttachment{Filename: a.Filename, ContentType: a.ContentType, ContentBase64: a.ContentBase64, fromMessage: true})
 		}
 	}
 	attachments, previews, err := resolveAttachments(req.Attachments)
 	if err != nil {
 		return PreparedResponse{}, err
 	}
-	req.Attachments = attachments
-	if _, err := buildMessage(req); err != nil {
+	draft := action == "create_draft"
+	message, err := serializeMessage(req, attachments, draft)
+	if err != nil {
 		return PreparedResponse{}, err
 	}
 	sourceFlag := ""
@@ -106,7 +107,8 @@ func PrepareResponse(cfg config.Config, source Message, kind ResponseKind, input
 		Headers:          req.Headers,
 		IntendedSentCopy: action == "send",
 		SourceFlag:       sourceFlag,
-		Request:          req,
+		message:          message,
+		draft:            draft,
 	}, nil
 }
 

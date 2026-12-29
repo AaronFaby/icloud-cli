@@ -52,44 +52,60 @@ type imapResponse struct {
 	LiteralAttrs []string
 }
 
+type imapFailure struct {
+	*output.ExitError
+	cause error
+}
+
+func (e *imapFailure) Unwrap() []error { return []error{e.ExitError, e.cause} }
+
 func DialIMAP(ctx context.Context, cfg config.Config) (*IMAPClient, error) {
+	ctx, cancel := context.WithTimeout(ctx, imapTimeout)
+	c, err := dialIMAP(ctx, cfg)
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	c.cancel = cancel
+	return c, nil
+}
+
+const imapTimeout = 30 * time.Second
+
+func dialIMAP(ctx context.Context, cfg config.Config) (*IMAPClient, error) {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	connected := false
-	defer func() {
-		if !connected {
-			cancel()
-		}
-	}()
+	setup, cancel := context.WithTimeout(ctx, imapTimeout)
+	defer cancel()
 	logging.Info("imap_connect_start", "host", DefaultIMAPHost)
 	dialer := &net.Dialer{Timeout: 20 * time.Second}
 	tlsDialer := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{ServerName: "imap.mail.me.com", MinVersion: tls.VersionTLS12}}
-	conn, err := tlsDialer.DialContext(ctx, "tcp", DefaultIMAPHost)
+	conn, err := tlsDialer.DialContext(setup, "tcp", DefaultIMAPHost)
 	if err != nil {
 		logging.Error("imap_connect_failed", "host", DefaultIMAPHost, "duration_ms", time.Since(start).Milliseconds(), "error", err.Error())
-		return nil, output.Remote("imap_connect_failed", "failed to connect to iCloud IMAP", err.Error())
+		return nil, &imapFailure{output.Remote("imap_connect_failed", "failed to connect to iCloud IMAP", err.Error()), err}
 	}
-	c := &IMAPClient{conn: conn, r: bufio.NewReader(conn), w: bufio.NewWriter(conn), ctx: ctx, cancel: cancel}
+	c := &IMAPClient{conn: conn, r: bufio.NewReader(conn), w: bufio.NewWriter(conn), ctx: ctx}
 	c.stopCancel = context.AfterFunc(ctx, func() { _ = conn.Close() })
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
+	deadline, _ := setup.Deadline()
+	err = conn.SetDeadline(deadline)
+	var greeting string
+	if err == nil {
+		greeting, err = c.readIMAPLine()
 	}
-	greeting, err := c.readIMAPLine()
 	if err != nil {
-		_ = conn.Close()
+		_ = c.Close()
 		logging.Error("imap_greeting_failed", "host", DefaultIMAPHost, "duration_ms", time.Since(start).Milliseconds(), "error", err.Error())
-		return nil, output.Remote("imap_greeting_failed", "failed to read iCloud IMAP greeting", err.Error())
+		return nil, &imapFailure{output.Remote("imap_greeting_failed", "failed to read iCloud IMAP greeting", err.Error()), err}
 	}
 	if !strings.HasPrefix(strings.ToUpper(greeting), "* OK ") && !strings.EqualFold(strings.TrimSpace(greeting), "* OK") {
 		_ = c.Close()
 		return nil, output.Remote("imap_greeting_failed", "unexpected iCloud IMAP greeting", nil)
 	}
-	if err := c.Login(ctx, cfg.AppleID, cfg.AppPassword); err != nil {
-		_ = conn.Close()
+	if err := c.Login(setup, cfg.AppleID, cfg.AppPassword); err != nil {
+		_ = c.Close()
 		return nil, err
 	}
 	logging.Info("imap_connect_success", "host", DefaultIMAPHost, "duration_ms", time.Since(start).Milliseconds())
-	connected = true
 	return c, nil
 }
 
@@ -123,7 +139,7 @@ func (c *IMAPClient) Login(ctx context.Context, appleID, appPassword string) err
 	_, err := c.command("LOGIN %s %s", quote(appleID), quote(appPassword))
 	if err != nil {
 		logging.Warn("imap_login_failed", "duration_ms", time.Since(start).Milliseconds())
-		return output.Auth("imap_login_failed", "iCloud IMAP login failed", err.Error())
+		return &imapFailure{output.Auth("imap_login_failed", "iCloud IMAP login failed", err.Error()), err}
 	}
 	logging.Info("imap_login_success", "duration_ms", time.Since(start).Milliseconds())
 	return nil
@@ -550,7 +566,7 @@ func (c *IMAPClient) fetchByUID(folder string, ids []string, opts FetchOptions, 
 		resp, err := c.command("UID FETCH %s (UID FLAGS INTERNALDATE RFC822.SIZE %s)", strings.Join(part, ","), item)
 		if err != nil {
 			logging.Error("imap_fetch_failed", "folder", folder, "count", len(part), "include_raw", opts.IncludeRaw, "error", err.Error())
-			return nil, pageBytes, output.Remote("imap_fetch_failed", "failed to fetch mail message", err.Error())
+			return nil, pageBytes, pollRemote(err, "imap_fetch_failed", "failed to fetch mail message")
 		}
 		tag := fmt.Sprintf("A%04d", c.tag)
 		merged, order := mergeFetchGroups(fetchGroups(resp, tag))
@@ -782,6 +798,9 @@ func (c *IMAPClient) readUntilTag(tag string) (imapResponse, error) {
 		resp.Lines = append(resp.Lines, line)
 		if strings.HasPrefix(line, tag+" ") {
 			return resp, nil
+		}
+		if len(line) >= 5 && strings.EqualFold(line[:5], "* BYE") && (len(line) == 5 || line[5] == ' ') {
+			return resp, io.ErrUnexpectedEOF
 		}
 		n, literal, invalid := literalSize(line)
 		if invalid {

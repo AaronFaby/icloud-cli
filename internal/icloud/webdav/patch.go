@@ -338,6 +338,8 @@ func patchContent(data, component string, patch map[string]json.RawMessage) (str
 			}
 			if z {
 				zone = text("time_zone")
+			} else if d && all {
+				zone = ""
 			}
 			resolve := func(present bool, name, input string) (time.Time, time.Time, bool, error) {
 				if present {

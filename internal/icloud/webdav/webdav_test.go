@@ -338,7 +338,7 @@ func TestDeleteEventAcceptsHrefAndResourceID(t *testing.T) {
 }
 
 func TestCalendarQueryBodyEscapesFallbackTimeRange(t *testing.T) {
-	body := calendarQueryBody(`20260609T170000Z" bad="x`, `20260609T180000Z&bad`)
+	body := calendarQueryBody(`20260609T170000Z" bad="x`, `20260609T180000Z&bad`, false)
 	if !strings.Contains(body, `start="20260609T170000Z&#34; bad=&#34;x"`) {
 		t.Fatalf("start was not escaped: %s", body)
 	}
@@ -411,7 +411,7 @@ func TestParseMultistatusReadsResourceTypesAndHomeSets(t *testing.T) {
       </D:prop>
     </D:propstat>
   </D:response>
-</D:multistatus>`))
+</D:multistatus>`), "")
 	if err != nil {
 		t.Fatal(err)
 	}

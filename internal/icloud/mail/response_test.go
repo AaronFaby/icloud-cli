@@ -19,7 +19,7 @@ func TestPrepareReplyUsesReplyToAndThreading(t *testing.T) {
 		MessageID:  "<source@example.com>",
 		References: "<root@example.com>",
 	}, Body: "original body"}
-	prepared, err := PrepareResponse(config.Config{AppleID: "me@example.com"}, source, ResponseReply, ResponseInput{Text: "Thanks"}, "send")
+	prepared, err := PrepareResponse(config.Config{AppleID: "me@example.com"}, source, ResponseReply, ResponseInput{Text: "Thanks", BCC: []string{"private@example.com"}}, "send")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,11 +35,15 @@ func TestPrepareReplyUsesReplyToAndThreading(t *testing.T) {
 	if prepared.Headers["References"] != "<root@example.com> <source@example.com>" {
 		t.Fatalf("references = %q", prepared.Headers["References"])
 	}
-	if !strings.Contains(prepared.Request.Text, "On Sun, 14 Jun 2026 10:00:00 -0700, Sender <sender@example.com> wrote:") {
-		t.Fatalf("reply text missing attribution: %q", prepared.Request.Text)
+	if strings.Contains(string(prepared.message), "private@example.com") {
+		t.Fatal("SMTP reply exposed a Bcc recipient")
 	}
-	if !strings.Contains(prepared.Request.Text, "> original body") {
-		t.Fatalf("reply text missing quote: %q", prepared.Request.Text)
+	body := preparedText(t, prepared)
+	if !strings.Contains(body, "On Sun, 14 Jun 2026 10:00:00 -0700, Sender <sender@example.com> wrote:") {
+		t.Fatalf("reply text missing attribution: %q", body)
+	}
+	if !strings.Contains(body, "> original body") {
+		t.Fatalf("reply text missing quote: %q", body)
 	}
 }
 
@@ -98,9 +102,19 @@ func TestPrepareForwardUsesFwdSubjectAndNoReplyThreading(t *testing.T) {
 	if got, want := strings.Join(prepared.CC, ","), "copy@example.com"; got != want {
 		t.Fatalf("cc = %q, want %q", got, want)
 	}
-	if !strings.Contains(prepared.Request.Text, "---------- Forwarded message ---------") || !strings.Contains(prepared.Request.Text, "> original body") {
-		t.Fatalf("forward body = %q", prepared.Request.Text)
+	body := preparedText(t, prepared)
+	if !strings.Contains(body, "---------- Forwarded message ---------") || !strings.Contains(body, "> original body") {
+		t.Fatalf("forward body = %q", body)
 	}
+}
+
+func preparedText(t *testing.T, prepared PreparedResponse) string {
+	t.Helper()
+	content, err := parseMessageContent(string(prepared.message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return content.Text
 }
 
 func TestPrepareResponseValidation(t *testing.T) {

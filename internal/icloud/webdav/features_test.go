@@ -156,6 +156,20 @@ func TestPatchTimezoneSerializesChangedEndpointUTC(t *testing.T) {
 	}
 }
 
+func TestPatchAllDayConversionDropsInheritedTimezone(t *testing.T) {
+	data := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:stable\r\nDTSTART;TZID=America/Los_Angeles:20260907T090000\r\nDTEND;TZID=America/Los_Angeles:20260907T110000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	input := `{"all_day":true,"start":"2026-09-07","end":"2026-09-08"}`
+	got, err := patchContent(data, "VEVENT", patchJSON(input))
+	want := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:stable\r\nDTSTART;VALUE=DATE:20260907\r\nDTEND;VALUE=DATE:20260908\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	if err != nil || got != want {
+		t.Fatalf("%s %v", got, err)
+	}
+	withZone := strings.TrimSuffix(input, "}") + `,"time_zone":"America/Los_Angeles"}`
+	if _, err := patchContent(data, "VEVENT", patchJSON(withZone)); err == nil {
+		t.Fatal("explicit time zone was accepted for an all-day event")
+	}
+}
+
 func TestPatchTimezoneExplicitFoldKeepsInstant(t *testing.T) {
 	data := "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:stable\r\nDTSTART:20261101T080000Z\r\nDTEND:20261101T110000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 	got, err := patchContent(data, "VEVENT", patchJSON(`{"start":"2026-11-01T01:30:00-08:00","end":"2026-11-01T03:00:00-08:00","time_zone":"America/Los_Angeles"}`))

@@ -4,7 +4,7 @@ import "testing"
 
 func TestMultistatusRejectsUnrelatedXML(t *testing.T) {
 	for _, body := range []string{"<html><body>Access denied</body></html>", "<multistatus/>"} {
-		if _, err := parseMultistatus([]byte(body)); err == nil {
+		if _, err := parseMultistatus([]byte(body), ""); err == nil {
 			t.Fatalf("accepted unrelated XML: %s", body)
 		}
 	}
@@ -18,7 +18,7 @@ func TestMultistatusIgnoresFailedPropertiesAndResources(t *testing.T) {
 </D:response>
 <D:response><D:href>/gone.ics</D:href><D:status>HTTP/1.1 404 Not Found</D:status></D:response>
 </D:multistatus>`
-	resources, err := parseMultistatus([]byte(body))
+	resources, err := parseMultistatus([]byte(body), "")
 	if err != nil || len(resources) != 1 {
 		t.Fatalf("resources=%+v err=%v", resources, err)
 	}
